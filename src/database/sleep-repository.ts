@@ -24,6 +24,20 @@ export async function listSleepRecords(db: SQLiteDatabase, startDate?: string, e
   return rows.map(mapRecord);
 }
 
+// Shared by the full export and the lightweight pre-correction snapshot.
+export async function readSleepBackup(db: SQLiteDatabase) {
+  const rows = await db.getAllAsync<SleepRecordRow>(
+    'SELECT id, night_date, occurred_at, created_at, updated_at FROM sleep_records ORDER BY night_date ASC',
+  );
+  const deletions = await db.getAllAsync<{ id: string; deleted_at: string }>(
+    'SELECT id, deleted_at FROM sleep_record_deletions ORDER BY deleted_at ASC',
+  );
+  return {
+    sleepRecords: rows.map(mapRecord),
+    sleepRecordDeletions: deletions.map((item) => ({ id: item.id, deletedAt: item.deleted_at })),
+  };
+}
+
 export async function getLatestSleepRecords(db: SQLiteDatabase, limit = 7) {
   const rows = await db.getAllAsync<SleepRecordRow>('SELECT id, night_date, occurred_at, created_at, updated_at FROM sleep_records ORDER BY night_date DESC LIMIT ?', limit);
   return rows.map(mapRecord);

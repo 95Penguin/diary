@@ -13,7 +13,8 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 
 import { usePendingText } from '@/hooks/use-pending-text';
-import { getPendingText, setPendingText, createDraftId, createEntryWithDetails, deleteDraft, getDraft, getEntry, getLocationPageDetail, isNewFootprintLocation, listEntryFilterOptions, saveDraft, saveLocationDetail, saveMediaMetadata, updateEntryWithDetails, type EntryFilterOptions } from '@/database/journal-repository';
+import { getPendingText, setPendingText, createDraftId, createEntryWithDetails, deleteDraft, getDraft, getEntry, getLocationPageDetail, isNewFootprintLocation, saveDraft, saveLocationDetail, saveMediaMetadata, updateEntryWithDetails } from '@/database/journal-repository';
+import { useComposeSuggestions } from '@/hooks/use-compose-suggestions';
 import { listJournalTemplates } from '@/database/template-repository';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { formatShortDateTime, occurrenceTimeForDate, parseLocalDateTime, toLocalDateTimeInput } from '@/utils/date';
@@ -42,7 +43,7 @@ import { rankNearbyPois } from '@/utils/location-poi';
 type SelectedImage = { id?: string; uri: string; width: number; height: number; fileName?: string | null; draftOwned?: boolean; mediaType?: JournalMediaType; pairedVideoUri?: string | null; pairedVideoFileName?: string | null; duration?: number | null; thumbnailUri?: string | null };
 const MOOD_ICONS: Record<string, string> = { 开心: '😊', 平静: '😌', 期待: '✨', 激动: '🤩', 感动: '🥹', 紧张: '😰', 焦虑: '😟', 难过: '😔', 疲惫: '😴', 生气: '😤' };
 const WEATHER_ICONS: Record<string, string> = { 晴: '☀️', 多云: '⛅', 阴: '☁️', 雨: '🌧️', 雷雨: '⛈️', 雪: '🌨️', 雾: '🌫️', 风: '🌬️', 霾: '😷' };
-const EMPTY_SUGGESTIONS: EntryFilterOptions = { locations: [], tags: [], moods: [], weather: [] };
+
 
 export default function ComposeScreen() {
   const db = useSQLiteContext();
@@ -51,10 +52,10 @@ export default function ComposeScreen() {
   const { id, date, draft: requestedDraftId, quick } = useLocalSearchParams<{ id?: string; date?: string; draft?: string; quick?: string }>();
   const isEditing = Boolean(id);
   const pendingText = usePendingText(id, 'edit');
-  const initialOccurredAt = occurrenceTimeForDate(date ?? '', new Date());
+  const [initialOccurredAt] = useState(() => occurrenceTimeForDate(date ?? '', new Date()));
   const [content, setContent] = useState('');
   const [occurredAt, setOccurredAt] = useState(initialOccurredAt);
-  const [timeValue, setTimeValue] = useState(toLocalDateTimeInput(initialOccurredAt));
+  const [timeValue, setTimeValue] = useState(() => toLocalDateTimeInput(initialOccurredAt));
   const [editingTime, setEditingTime] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -92,7 +93,7 @@ export default function ComposeScreen() {
   const [exitConfirmationVisible, setExitConfirmationVisible] = useState(false);
   const [quickMode, setQuickMode] = useState(quick === '1' && !id && !requestedDraftId);
   const [locationDialog, setLocationDialog] = useState<{ title: string; message: string; settings?: boolean } | null>(null);
-  const [suggestions, setSuggestions] = useState<EntryFilterOptions>(EMPTY_SUGGESTIONS);
+  const { locations, suggestedTags } = useComposeSuggestions(activeMeta, locationName, tagValue, tags);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const inputRef = useRef<TextInput>(null);
@@ -176,7 +177,6 @@ export default function ComposeScreen() {
   }, []);
 
   useEffect(() => {
-    void listEntryFilterOptions(db).then(setSuggestions).catch(() => { /* Suggestions are optional. */ });
     void listJournalTemplates(db).then(setJournalTemplates).catch(() => { /* System templates remain available. */ });
   }, [db]);
 
@@ -690,11 +690,11 @@ export default function ComposeScreen() {
         {activeMeta === 'weather' ? <View style={[styles.metaEditor, { backgroundColor: readingTheme.background }]}><ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.metaChoiceScroll} contentContainerStyle={styles.moods}>
           {JOURNAL_WEATHERS.map((item) => <Pressable accessibilityLabel={`天气：${item}`} key={item} onPress={() => setWeather((current) => current === item ? null : item)} style={[styles.moodChip, { backgroundColor: readingTheme.surface }, weather === item && styles.moodChipActive]}><Text style={[styles.moodText, { color: readingTheme.secondary }, weather === item && styles.moodTextActive]}>{WEATHER_ICONS[item]} {item}</Text></Pressable>)}
         </ScrollView></View> : null}
-        {activeMeta === 'location' ? <View style={[styles.metaEditor, { backgroundColor: readingTheme.background }]}><Text style={[styles.metaEditorLabel, { color: readingTheme.secondary }]}>地点显示名称</Text><View style={styles.locationRow}><TextInput maxLength={100} value={locationName} onChangeText={(value) => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocationName(value); setLocationStatus(''); setLocating(false); }} placeholder="例如：学校、家、咖啡店" placeholderTextColor={readingTheme.secondary} style={[styles.locationInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Pressable accessibilityLabel="使用当前位置" disabled={locating} onPress={() => void fillCurrentLocation()} style={[styles.locationButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.locationButtonText, { color: readingTheme.accent }]}>{locating ? '获取坐标…' : '⌖ 自动定位'}</Text></Pressable></View><View style={styles.locationTools}><Pressable onPress={() => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocating(false); setLocationPickerVisible(true); }} style={[styles.locationTool, { backgroundColor: readingTheme.surface }]}><Text style={[styles.locationButtonText, { color: readingTheme.accent }]}>在地图上选择 / 搜索</Text></Pressable>{locationStatus ? <Text numberOfLines={2} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{locationStatus}</Text> : latitude != null && longitude != null ? <Text numberOfLines={1} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{latitude.toFixed(5)}, {longitude.toFixed(5)}{locationAccuracy != null ? ` · 约 ±${Math.round(locationAccuracy)} 米` : ''}</Text> : <Text style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>还没有坐标，地点不会出现在足迹地图</Text>}</View>{suggestions.locations.filter((item) => !locationName.trim() || item.toLocaleLowerCase().includes(locationName.trim().toLocaleLowerCase())).slice(0, 4).length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用地点</Text><View style={styles.suggestionRow}>{suggestions.locations.filter((item) => !locationName.trim() || item.toLocaleLowerCase().includes(locationName.trim().toLocaleLowerCase())).slice(0, 4).map((item) => <Pressable key={item} onPress={() => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocationName(item); setLocationAddress(''); setLatitude(null); setLongitude(null); setLocationAccuracy(null); setLocationStatus(''); }} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} style={[styles.suggestionText, { color: readingTheme.accent }]}>⌖ {item}</Text></Pressable>)}</View></View> : null}</View> : null}
+        {activeMeta === 'location' ? <View style={[styles.metaEditor, { backgroundColor: readingTheme.background }]}><Text style={[styles.metaEditorLabel, { color: readingTheme.secondary }]}>地点显示名称</Text><View style={styles.locationRow}><TextInput maxLength={100} value={locationName} onChangeText={(value) => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocationName(value); setLocationStatus(''); setLocating(false); }} placeholder="例如：学校、家、咖啡店" placeholderTextColor={readingTheme.secondary} style={[styles.locationInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Pressable accessibilityLabel="使用当前位置" disabled={locating} onPress={() => void fillCurrentLocation()} style={[styles.locationButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.locationButtonText, { color: readingTheme.accent }]}>{locating ? '获取坐标…' : '⌖ 自动定位'}</Text></Pressable></View><View style={styles.locationTools}><Pressable onPress={() => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocating(false); setLocationPickerVisible(true); }} style={[styles.locationTool, { backgroundColor: readingTheme.surface }]}><Text style={[styles.locationButtonText, { color: readingTheme.accent }]}>在地图上选择 / 搜索</Text></Pressable>{locationStatus ? <Text numberOfLines={2} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{locationStatus}</Text> : latitude != null && longitude != null ? <Text numberOfLines={1} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{latitude.toFixed(5)}, {longitude.toFixed(5)}{locationAccuracy != null ? ` · 约 ±${Math.round(locationAccuracy)} 米` : ''}</Text> : <Text style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>还没有坐标，地点不会出现在足迹地图</Text>}</View>{locations.length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用地点</Text><View style={styles.suggestionRow}>{locations.map((item) => <Pressable key={item} onPress={() => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocationName(item); setLocationAddress(''); setLatitude(null); setLongitude(null); setLocationAccuracy(null); setLocationStatus(''); }} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} style={[styles.suggestionText, { color: readingTheme.accent }]}>⌖ {item}</Text></Pressable>)}</View></View> : null}</View> : null}
         {activeMeta === 'tags' ? <View style={[styles.metaEditor, styles.tagEditor, { backgroundColor: readingTheme.background }]}>
           {tags.length ? <View style={styles.selectedTagRow}>{tags.map((tag) => <Pressable accessibilityLabel={`移除标签 ${tag}`} key={tag} onPress={() => setTags((current) => current.filter((item) => item !== tag))} style={[styles.tagChip, { backgroundColor: readingTheme.surface }]}><Text style={[styles.tagChipText, { color: readingTheme.accent }]}>#{tag}　×</Text></Pressable>)}</View> : null}
           {tags.length < 5 ? <View style={[styles.tagInputRow, { backgroundColor: readingTheme.surface }]}><TextInput value={tagValue} onChangeText={changeTagValue} onBlur={() => addTag()} onSubmitEditing={() => addTag()} returnKeyType="done" blurOnSubmit placeholder="输入标签名称" placeholderTextColor={readingTheme.secondary} style={[styles.tagInput, { color: readingTheme.text }]} />{tagValue.trim() ? <Pressable accessibilityLabel="添加标签" hitSlop={6} onPress={() => addTag()} style={styles.tagAddButton}><Text style={styles.tagAddText}>添加</Text></Pressable> : null}</View> : null}
-          {tags.length < 5 && suggestions.tags.filter((item) => !tags.includes(item) && (!tagValue.trim() || item.toLocaleLowerCase().includes(tagValue.trim().toLocaleLowerCase()))).slice(0, 4).length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用标签</Text><View style={styles.suggestionRow}>{suggestions.tags.filter((item) => !tags.includes(item) && (!tagValue.trim() || item.toLocaleLowerCase().includes(tagValue.trim().toLocaleLowerCase()))).slice(0, 4).map((item) => <Pressable key={item} onPress={() => addTag(item)} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text style={[styles.suggestionText, { color: readingTheme.accent }]}>#{item}</Text></Pressable>)}</View></View> : null}
+          {tags.length < 5 && suggestedTags.length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用标签</Text><View style={styles.suggestionRow}>{suggestedTags.map((item) => <Pressable key={item} onPress={() => addTag(item)} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text style={[styles.suggestionText, { color: readingTheme.accent }]}>#{item}</Text></Pressable>)}</View></View> : null}
         </View> : null}
         </View>
         <View style={styles.editorMeta}>{!isEditing && draftStatus !== 'idle'
@@ -715,7 +715,7 @@ export default function ComposeScreen() {
     <AppDialog visible={exitConfirmationVisible} title="退出编辑？" message="尚未保存的修改会丢失。" onClose={() => setExitConfirmationVisible(false)} actions={[{ label: '继续编辑', onPress: () => setExitConfirmationVisible(false) }, { label: '退出', tone: 'danger', onPress: () => void discardChanges() }]} />
     <AppDialog visible={Boolean(locationDialog)} title={locationDialog?.title ?? ''} message={locationDialog?.message} onClose={() => setLocationDialog(null)} actions={locationDialog?.settings ? [{ label: '稍后处理', onPress: () => setLocationDialog(null) }, { label: '打开设置', tone: 'primary', onPress: () => { setLocationDialog(null); void Linking.openSettings(); } }] : [{ label: '知道了', tone: 'primary', onPress: () => setLocationDialog(null) }]} />
     {locationPickerVisible ? <LocationPickerModal visible name={locationName} latitude={latitude} longitude={longitude} accuracy={locationAccuracy} onClose={() => setLocationPickerVisible(false)} onApply={(value) => { setLocationName(value.name); setLocationAddress(value.address); setLatitude(value.latitude); setLongitude(value.longitude); setLocationAccuracy(null); setLocationCoordinateChanged(true); setLocationPickerVisible(false); }} /> : null}
-    <Modal visible={templatePickerVisible} transparent animationType="fade" onRequestClose={() => setTemplatePickerVisible(false)}>
+    {templatePickerVisible && <Modal visible transparent animationType="fade" onRequestClose={() => setTemplatePickerVisible(false)}>
       <Pressable accessibilityRole="button" accessibilityLabel="关闭写作模板选择" onPress={() => setTemplatePickerVisible(false)} style={styles.templateOverlay}>
         <Pressable accessibilityRole="none" onPress={(event) => event.stopPropagation()} style={[styles.templateModal, { backgroundColor: readingTheme.background }]}>
           <Text style={[styles.templateTitle, { color: readingTheme.text }]}>选择一个写作模板</Text>
@@ -730,7 +730,7 @@ export default function ComposeScreen() {
           <Pressable onPress={() => setTemplatePickerVisible(false)} style={styles.templateCancel}><Text style={[styles.templateCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable>
         </Pressable>
       </Pressable>
-    </Modal>
+    </Modal>}
   </SafeAreaView>;
 }
 

@@ -1,7 +1,8 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function formatTime(iso: string) {
-  return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso));
+  const date = new Date(iso);
+  return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
 }
 
 export function formatListDateTime(iso: string) {
@@ -31,8 +32,10 @@ export function groupLabel(iso: string, reference = new Date()) {
   return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
 }
 
+const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
 export function weekdayLabel(iso: string) {
-  return new Intl.DateTimeFormat('zh-CN', { weekday: 'long' }).format(new Date(iso));
+  return weekdays[new Date(iso).getDay()];
 }
 
 export function toLocalDateTimeInput(iso: string) {

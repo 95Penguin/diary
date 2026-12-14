@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SymbolView } from 'expo-symbols';
 import type { Entry } from '@/domain/journal';
@@ -7,12 +8,12 @@ import { useAppPreferences } from '@/preferences/app-preferences';
 import { EntryTimestamp } from '@/components/entry-timestamp';
 import { MediaThumbnail } from '@/components/media-view';
 
-export function EntryCard({ entry, onPress, onLongPress, highlighted = false, showDate = false }: { entry: Entry; showDate?: boolean; onPress: () => void; onLongPress?: () => void; highlighted?: boolean }) {
+export const EntryCard = memo(function EntryCard({ entry, onPress, onLongPress, highlighted = false, showDate = false }: { entry: Entry; showDate?: boolean; onPress: (entry: Entry) => void; onLongPress?: (entry: Entry) => void; highlighted?: boolean }) {
   const { fontScale, readingBodyStyle, readingFontFamily, readingTheme } = useAppPreferences();
   const latest = entry.followUps.at(-1);
   const followUpCount = entry.followUpCount ?? entry.followUps.length;
   return (
-    <Pressable accessibilityRole="button" accessibilityHint={onLongPress ? '长按可编辑或删除' : undefined} delayLongPress={450} onPress={onPress} onLongPress={onLongPress} style={({ pressed }) => [styles.card, highlighted && { backgroundColor: readingTheme.accentSoft }, pressed && styles.pressed]}>
+    <Pressable accessibilityRole="button" accessibilityHint={onLongPress ? '长按可编辑或删除' : undefined} delayLongPress={450} onPress={() => onPress(entry)} onLongPress={onLongPress ? () => onLongPress(entry) : undefined} style={({ pressed }) => [styles.card, highlighted && { backgroundColor: readingTheme.accentSoft }, pressed && styles.pressed]}>
       <View style={styles.rail}><View style={[styles.dot, { backgroundColor: readingTheme.accent, borderColor: readingTheme.background }]} /><View style={[styles.line, { backgroundColor: readingTheme.border }]} /></View>
       <View style={[styles.content, { borderBottomColor: readingTheme.border }]}> 
         <View style={styles.meta}>
@@ -38,7 +39,7 @@ export function EntryCard({ entry, onPress, onLongPress, highlighted = false, sh
       </View>
     </Pressable>
   );
-}
+});
 
 const styles = StyleSheet.create({
   card: { flexDirection: 'row', minHeight: 72 },

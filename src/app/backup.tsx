@@ -9,7 +9,8 @@ import { useSQLiteContext } from 'expo-sqlite';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 
-import { createJournalExport, getJournalStats, getLastExportAt, getLegacyExportAt, importJournalBackup, listReferencedMediaUris, recordVerifiedBackup } from '@/database/journal-repository';
+import { readSleepBackup } from '@/database/sleep-repository';
+import { getJournalStats, getLastExportAt, getLegacyExportAt, importJournalBackup, listReferencedMediaUris, recordVerifiedBackup } from '@/database/journal-repository';
 import { BackupPassword } from '@/components/backup-password';
 import { backupIssue, getBackupOptions, getBackupPolicy, updateBackupOptions, type BackupOptions } from '@/utils/backup-options';
 import { verifiedBackup, deleteGeneratedArchive } from '@/utils/verified-backup';
@@ -30,7 +31,7 @@ import { chooseBackupDirectory, saveBackupFileToDirectory } from '@/utils/backup
 import { AUTOMATIC_BACKUP_RETENTION } from '@/utils/automatic-backup';
 import { recordAppError } from '@/utils/app-error-log';
 import { syncTimeCapsuleNotifications } from '@/utils/time-capsule-notifications';
-import { withBackupOperation } from '@/utils/backup-operation';
+import { backupProgress, withBackupOperation } from '@/utils/backup-operation';
 
 const EMPTY_STATS: JournalStats = { entries: 0, followUps: 0, images: 0, deleted: 0 };
 type OperationProgress = { label: string; value: number } | null;
@@ -58,11 +59,11 @@ function isSleepOnlyBackup(backup: JournalBackup) {
   return !hasOtherData && Boolean(backup.sleepRecords?.length || backup.sleepRecordDeletions?.length);
 }
 
-async function storeSleepCorrectionSnapshot(backup: JournalBackup) {
+async function storeSleepCorrectionSnapshot(data: Awaited<ReturnType<typeof readSleepBackup>>) {
   const snapshot: JournalBackup = {
-    format: 'shishi-journal', version: 16, exportedAt: new Date().toISOString(), timezone: backup.timezone,
+    format: 'shishi-journal', version: 16, exportedAt: new Date().toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     entries: [], followUps: [], images: [], tags: [],
-    sleepRecords: backup.sleepRecords ?? [], sleepRecordDeletions: backup.sleepRecordDeletions ?? [],
+    ...data,
   };
   const directory = new Directory(Paths.document, 'recovery-snapshots');
   directory.create({ idempotent: true, intermediates: true });
@@ -254,12 +255,9 @@ export default function BackupScreen() {
   }
 
   async function createVerifiedArchive() {
-    return withBackupOperation(() => verifiedBackup(db, (completed, total) => {
-      setOperationProgress({
-        label: total ? '正在读取媒体 ' + completed + '/' + total : '正在整理数据',
-        value: 0.08 + 0.74 * (total ? completed / total : 1),
-      });
-    }));
+    return withBackupOperation(() => verifiedBackup(db,
+      backupProgress(setOperationProgress, '正在读取媒体', '正在整理数据', 0.08, 0.82),
+    ));
   }
 
   async function finishSuccessfulBackup(missingMedia: number) {
@@ -450,24 +448,19 @@ export default function BackupScreen() {
     try {
       if (sleepOnly && pendingBackup.sleepHistoryCorrection) {
         setOperationProgress({ label: '正在保存睡眠记录快照', value: 0.12 });
-        const currentData = await createJournalExport(db);
+        const currentData = await readSleepBackup(db);
         safetySnapshot = await storeSleepCorrectionSnapshot(currentData);
       } else if (!sleepOnly) {
         setOperationProgress({ label: '正在创建恢复前安全快照', value: 0.04 });
         const policy = await getBackupPolicy(db);
-        snapshotArchive = await verifiedBackup(db, (completed, total) => {
-          setOperationProgress({ label: total ? `正在备份当前数据 ${completed}/${total}` : '正在备份当前数据', value: 0.04 + 0.28 * (total ? completed / total : 1) });
-        }, policy);
+        snapshotArchive = await verifiedBackup(db,
+          backupProgress(setOperationProgress, '正在备份当前数据', '正在备份当前数据', 0.04, 0.32), policy,
+        );
         if (snapshotArchive.missingMedia) throw new Error('recovery-snapshot-incomplete');
         safetySnapshot = await storeRecoverySnapshotFile(snapshotArchive.uri, 3, pendingZipUri, policy.password);
       }
       restoreStage = 'media';
-      const reportProgress = (completed: number, total: number) => {
-        setOperationProgress({
-          label: total ? `正在恢复媒体 ${completed}/${total}` : '正在恢复数据',
-          value: 0.36 + 0.48 * (total ? completed / total : 1),
-        });
-      };
+      const reportProgress = backupProgress(setOperationProgress, '正在恢复媒体', '正在恢复数据', 0.36, 0.84);
       const materialized = pendingZipUri
         ? await materializeZipBackupFile(pendingZipUri, reportProgress, zipPassword.current)
         : await materializeBackupImages(pendingBackup, reportProgress);

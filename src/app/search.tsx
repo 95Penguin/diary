@@ -1,5 +1,5 @@
 import { PageHeader } from '@/components/ui/page-header';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -10,7 +10,7 @@ import { TimelineFilterSheet } from '@/components/timeline-filter-sheet';
 import { activeEntryFilters, timeOptions } from '@/utils/entry-filter-labels';
 import { parseEntryDateRange } from '@/utils/entry-time-range';
 import { PageLoading, PageState } from '@/components/empty-state';
-import { searchEntrySummaries, type EntryListFilters } from '@/database/journal-repository';
+import { searchEntrySummaries, type EntryListFilters, type EntryPageCursor } from '@/database/journal-repository';
 import type { SearchResultSummary } from '@/domain/journal';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { EntryTimestamp } from '@/components/entry-timestamp';
@@ -78,17 +78,17 @@ function SearchResults({ keyword, filters }: { keyword: string; filters: EntryLi
   const db = useSQLiteContext();
   const { readingTheme } = useAppPreferences();
   const [results, setResults] = useState<SearchResultSummary[]>([]);
-  const [hasMore, setHasMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<EntryPageCursor | null>(null);
   const [status, setStatus] = useState<'initial' | 'more' | 'ready' | 'failed'>('initial');
   const inFlight = useRef(false);
-  const search = useCallback(async (offset = 0) => {
+  const search = useCallback(async (cursor: EntryPageCursor | null = null) => {
     if (inFlight.current) return;
     inFlight.current = true;
-    setStatus(offset ? 'more' : 'initial');
+    setStatus(cursor ? 'more' : 'initial');
     try {
-      const page = await searchEntrySummaries(db, keyword, { filters, limit: 20, offset });
-      setResults((current) => offset ? [...current, ...page.results] : page.results);
-      setHasMore(page.hasMore);
+      const page = await searchEntrySummaries(db, keyword, { filters, limit: 20, cursor });
+      setResults((current) => cursor ? [...current, ...page.results] : page.results);
+      setNextCursor(page.nextCursor);
       setStatus('ready');
     } catch {
       setStatus('failed');
@@ -101,7 +101,7 @@ function SearchResults({ keyword, filters }: { keyword: string; filters: EntryLi
   }, [keyword, search]);
 
   if (status === 'initial') return <PageLoading />;
-  const retry = <Pressable accessibilityRole="button" onPress={() => void search(results.length)} style={styles.retry}>
+  const retry = <Pressable accessibilityRole="button" onPress={() => void search(nextCursor)} style={styles.retry}>
     <Text style={styles.retryText}>加载失败，点按重试</Text>
   </Pressable>;
   if (!results.length) return status === 'failed'
@@ -109,14 +109,14 @@ function SearchResults({ keyword, filters }: { keyword: string; filters: EntryLi
     : <PageState title="没有找到相关记录" description={Object.values(filters).some(Boolean) ? '点按上方已选条件即可移除，或试试其他日期。' : '换一个关键词试试。'} />;
   return <FlatList data={results} keyExtractor={(result) => result.entry.id}
     renderItem={({ item }) => <SearchResultCard result={item} query={keyword} />}
-    ListHeaderComponent={<Text style={[styles.resultCount, { color: readingTheme.secondary }]}>{hasMore ? '已显示' : '共'} {results.length} 条记录</Text>}
+    ListHeaderComponent={<Text style={[styles.resultCount, { color: readingTheme.secondary }]}>{nextCursor ? '已显示' : '共'} {results.length} 条记录</Text>}
     ListFooterComponent={status === 'failed' ? <View style={{ alignItems: 'center' }}>{retry}</View> : status === 'more' ? <ActivityIndicator color={readingTheme.accent} style={styles.moreLoader} /> : null}
-    onEndReachedThreshold={0.4} onEndReached={() => { if (hasMore && status === 'ready') void search(results.length); }}
+    onEndReachedThreshold={0.4} onEndReached={() => { if (nextCursor && status === 'ready') void search(nextCursor); }}
     contentContainerStyle={styles.results} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
     showsVerticalScrollIndicator={false} initialNumToRender={10} maxToRenderPerBatch={8} windowSize={7} />;
 }
 
-function SearchResultCard({ result, query }: { result: SearchResultSummary; query: string }) {
+const SearchResultCard = memo(function SearchResultCard({ result, query }: { result: SearchResultSummary; query: string }) {
   const { readingTheme, readingBodyStyle, readingFontFamily, fontScale } = useAppPreferences();
   const { entry, sources } = result;
   const labels = sources.map((source) => ({ content: '正文', followUp: '后续', tag: '标签', location: '地点' })[source]);
@@ -134,7 +134,7 @@ function SearchResultCard({ result, query }: { result: SearchResultSummary; quer
     </Text>}
     {result.matchingTag ? <View style={[styles.tag, { backgroundColor: readingTheme.accentSoft }]}><Text style={[styles.tagText, { color: readingTheme.accent }]}>#<HighlightedText text={result.matchingTag} query={query} /></Text></View> : null}
   </Pressable>;
-}
+});
 
 function HighlightedText({ text, query }: { text: string; query: string }) {
   if (!query) return <>{text}</>;

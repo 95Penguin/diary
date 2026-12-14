@@ -14,6 +14,10 @@ import { colors, spacing } from '@/theme/tokens';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { useJournalDataRevision } from '@/hooks/use-journal-data-revision';
 
+function openEntry(entry: Entry) {
+  router.push({ pathname: '/entry/[id]', params: { id: entry.id } });
+}
+
 export default function FavoritesScreen() {
   const db = useSQLiteContext();
   const { readingTheme } = useAppPreferences();
@@ -25,18 +29,30 @@ export default function FavoritesScreen() {
   const [nextCursor, setNextCursor] = useState<{ favoritedAt: string; id: string } | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const loadedRef = useRef(false);
+  const loadedRevision = useRef<number | null>(null);
   const entriesRevision = useJournalDataRevision(['entries']);
   useFocusEffect(useCallback(() => {
-    void entriesRevision;
+    if (loadedRevision.current === entriesRevision) return;
     void reloadKey;
     const currentRequest = ++requestIdRef.current;
     loadingMoreRef.current = false;
     setLoadingMore(false);
     let active = true;
-    const firstLoad = !loadedRef.current;
+    const firstLoad = loadedRevision.current === null;
     if (firstLoad) { setLoading(true); setLoadError(false); }
-    void listFavoriteEntryPage(db).then((page) => { if (active && currentRequest === requestIdRef.current) { loadedRef.current = true; setEntries(page.entries); setNextCursor(page.nextCursor); setLoadError(false); setLoading(false); } }).catch(() => { if (active && currentRequest === requestIdRef.current && firstLoad) { setLoadError(true); setLoading(false); } });
+    void listFavoriteEntryPage(db, { mode: 'card' }).then((page) => {
+      if (!active || currentRequest !== requestIdRef.current) return;
+      loadedRevision.current = entriesRevision;
+      setEntries(page.entries);
+      setNextCursor(page.nextCursor);
+      setLoadError(false);
+      setLoading(false);
+    }).catch(() => {
+      if (active && currentRequest === requestIdRef.current && firstLoad) {
+        setLoadError(true);
+        setLoading(false);
+      }
+    });
     return () => { active = false; };
   }, [db, entriesRevision, reloadKey]));
 
@@ -46,7 +62,7 @@ export default function FavoritesScreen() {
     setLoadingMore(true);
     const currentRequest = requestIdRef.current;
     try {
-      const page = await listFavoriteEntryPage(db, { cursor: nextCursor });
+      const page = await listFavoriteEntryPage(db, { mode: 'card', cursor: nextCursor });
       if (currentRequest !== requestIdRef.current) return;
       setEntries((current) => [...current, ...page.entries]);
       setNextCursor(page.nextCursor);
@@ -58,7 +74,7 @@ export default function FavoritesScreen() {
 
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]} edges={['top', 'bottom']}>
     <PageHeader title="我的收藏" />
-    {loading ? <PageLoading /> : entries.length ? <FlatList data={entries} keyExtractor={(entry) => entry.id} renderItem={({ item }) => <EntryCard entry={item} showDate onPress={() => router.push({ pathname: '/entry/[id]', params: { id: item.id } })} />} ListHeaderComponent={<Text style={[styles.count, { color: readingTheme.secondary }]}>{nextCursor ? `已加载 ${entries.length} 条收藏` : `${entries.length} 条珍藏的时刻`}</Text>} ListFooterComponent={loadingMore ? <ActivityIndicator color={readingTheme.accent} style={styles.moreLoader} /> : null} onEndReached={() => void loadMore()} onEndReachedThreshold={0.35} contentContainerStyle={styles.list} showsVerticalScrollIndicator={false} initialNumToRender={10} maxToRenderPerBatch={8} windowSize={7} /> : <PageState title="还没有收藏" description="在记录详情中点亮书签，重要的时刻会留在这里。" />}
+    {loading ? <PageLoading /> : entries.length ? <FlatList data={entries} keyExtractor={(entry) => entry.id} renderItem={({ item }) => <EntryCard entry={item} showDate onPress={openEntry} />} ListHeaderComponent={<Text style={[styles.count, { color: readingTheme.secondary }]}>{nextCursor ? `已加载 ${entries.length} 条收藏` : `${entries.length} 条珍藏的时刻`}</Text>} ListFooterComponent={loadingMore ? <ActivityIndicator color={readingTheme.accent} style={styles.moreLoader} /> : null} onEndReached={() => void loadMore()} onEndReachedThreshold={0.35} contentContainerStyle={styles.list} showsVerticalScrollIndicator={false} initialNumToRender={10} maxToRenderPerBatch={8} windowSize={7} /> : <PageState title="还没有收藏" description="在记录详情中点亮书签，重要的时刻会留在这里。" />}
   </SafeAreaView>;
 }
 

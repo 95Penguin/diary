@@ -9,3 +9,21 @@ export async function withBackupOperation<T>(operation: () => Promise<T>): Promi
   try { return await operation(); }
   finally { release(); }
 }
+
+// No queued timers: a late update cannot overwrite the next phase or the result.
+export function backupProgress(
+  report: (progress: { label: string; value: number }) => void,
+  label: string, emptyLabel: string, start: number, end: number,
+) {
+  let last = -Infinity;
+  return (completed: number, total: number) => {
+    const now = Date.now();
+    if (completed < total && now - last < 100) return;
+    last = now;
+    const fraction = total ? Math.min(1, completed / total) : 1;
+    report({
+      label: total ? label + ' ' + completed + '/' + total : emptyLabel,
+      value: start + (end - start) * fraction,
+    });
+  };
+}

@@ -19,6 +19,7 @@ import { BottomSheet } from '@/components/ui/bottom-sheet';
 import { useJournalDataRevision } from '@/hooks/use-journal-data-revision';
 import { formatTime } from '@/utils/date';
 import { encodeEntryDateRange, localDateKey } from '@/utils/entry-time-range';
+import { buildMemoryInsights, buildHeatmapGrid, type MemoryMetric } from '@/utils/memory-insights';
 import { pickUnseenMemoryId } from '@/utils/memory-shuffle';
 
 type Attribute = 'tag' | 'location' | 'mood';
@@ -56,11 +57,11 @@ export default function MemoriesScreen() {
   const db = useSQLiteContext();
   const { readingTheme, readingBodyStyle, readingFontFamily, fontScale } = useAppPreferences();
   const revision = useJournalDataRevision(['entries', 'metadata']);
-  const [initialCache] = useState<MemoryIndexCache | null>(() => memoryIndexCache);
-  const [entries, setEntries] = useState<MemoryEntryIndex[]>(() => initialCache?.entries ?? []);
+  const [hasInitialCache] = useState(() => Boolean(memoryIndexCache));
+  const [entries, setEntries] = useState<MemoryEntryIndex[]>(() => memoryIndexCache?.entries ?? []);
   const [pickedResult, setPickedResult] = useState<{ id: string; entry: Entry | null; failed: boolean; revision: number } | null>(null);
   const [pickedRetry, setPickedRetry] = useState(0);
-  const [suppressed, setSuppressed] = useState<Set<string>>(() => new Set(initialCache?.suppressedIds ?? []));
+  const [suppressed, setSuppressed] = useState<Set<string>>(() => new Set(memoryIndexCache?.suppressedIds ?? []));
   const [attribute, setAttribute] = useState<{ kind: Attribute; label: string; ids: Set<string> } | null>(null);
   const [picker, setPicker] = useState<'mode' | Attribute | 'hidden' | null>(null);
   const [pickerQuery, setPickerQuery] = useState('');
@@ -73,10 +74,10 @@ export default function MemoriesScreen() {
   const [indexError, setIndexError] = useState(false);
   const [indexRetry, setIndexRetry] = useState(0);
   const [indexReady, setIndexReady] = useState(false);
-  const [insightsReady, setInsightsReady] = useState(Boolean(initialCache));
+  const [insightsReady, setInsightsReady] = useState(hasInitialCache);
   const [mode, setMode] = useState<MemoryMode>('random');
   const [yearPickerVisible, setYearPickerVisible] = useState(false);
-  const loadedRef = useRef(false);
+  const loadedRevision = useRef<number | null>(null);
   const yearListRef = useRef<ScrollView>(null);
   const [hideTarget, setHideTarget] = useState<string | null>(null);
   const [pickedId, setPickedId] = useState<string | null>(null);
@@ -88,8 +89,9 @@ export default function MemoriesScreen() {
   useFocusEffect(useCallback(() => {
     let active = true;
     let indexTimer: ReturnType<typeof setTimeout> | null = null;
-    const firstLoad = !loadedRef.current;
-    if (firstLoad) { setLoading(true); if (!initialCache) setInsightsReady(false); }
+    if (loadedRevision.current === revision) return;
+    const firstLoad = loadedRevision.current === null;
+    if (firstLoad) { setLoading(true); if (!hasInitialCache) setInsightsReady(false); }
     const task = InteractionManager.runAfterInteractions(() => {
       void (async () => {
         try {
@@ -109,7 +111,7 @@ export default function MemoriesScreen() {
           const [items, hiddenIds] = await Promise.all([listMemoryEntryIndex(db), listSuppressedMemoryEntryIds(db)]);
           if (!active) return;
           memoryIndexCache = { entries: items, suppressedIds: hiddenIds };
-          loadedRef.current = true;
+          loadedRevision.current = revision;
           setIndexError(false);
           setEntries(items); setSuppressed(new Set(hiddenIds)); setIndexReady(true); setLoading(false);
         } catch {
@@ -120,7 +122,7 @@ export default function MemoriesScreen() {
       })();
     });
     return () => { active = false; task.cancel(); if (indexTimer) clearTimeout(indexTimer); };
-  }, [db, initialCache, revision, indexRetry]));
+  }, [db, hasInitialCache, revision, indexRetry]));
   useEffect(() => {
     if (loading || !indexReady) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -176,7 +178,10 @@ export default function MemoriesScreen() {
     }
     return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'));
   }, [attributeIndex, available, picker]);
-  const choices = options.filter(([label]) => label.toLocaleLowerCase().includes(pickerQuery.trim().toLocaleLowerCase()));
+  const choices = useMemo(() => {
+    const needle = pickerQuery.trim().toLocaleLowerCase();
+    return needle ? options.filter(([label]) => label.toLocaleLowerCase().includes(needle)) : options;
+  }, [options, pickerQuery]);
   const candidates = useMemo(() => {
     if (mode === 'random') return available;
     if (mode === 'today') return available.filter((entry) => {
@@ -221,31 +226,8 @@ export default function MemoriesScreen() {
     setPickedId(nextId);
   }
 
-  const review = useMemo(() => {
-    const week = startOfDay(now);
-    week.setDate(week.getDate() - 6);
-    const month = new Date(now.getFullYear(), now.getMonth(), 1);
-    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    const recent = insightsReady ? entries.filter((entry) => localDate(entry.occurredAt) < end) : [];
-    return {
-      week, month,
-      weekEntries: recent.filter((entry) => localDate(entry.occurredAt) >= week),
-      monthEntries: recent.filter((entry) => localDate(entry.occurredAt) >= month),
-    };
-  }, [entries, insightsReady, now]);
-  const footprintYearData = useMemo(() => {
-    const counts = new Map<number, number>();
-    let firstYear = now.getFullYear();
-    let lastYear = now.getFullYear();
-    for (const entry of insightsReady ? entries : []) {
-      const year = localDate(entry.occurredAt).getFullYear();
-      counts.set(year, (counts.get(year) ?? 0) + 1);
-      firstYear = Math.min(firstYear, year);
-      lastYear = Math.max(lastYear, year);
-    }
-    return { counts, years: Array.from({ length: lastYear - firstYear + 1 }, (_, index) => firstYear + index) };
-  }, [entries, insightsReady, now]);
-  const footprintYears = footprintYearData.years;
+  const review = useMemo(() => buildMemoryInsights(insightsReady ? entries : [], now), [entries, insightsReady, now]);
+  const footprintYears = review.years;
   const footprintYear = footprintYears.includes(selectedYear) ? selectedYear : now.getFullYear();
   const selectedYearIndex = footprintYears.indexOf(footprintYear);
   const previousYear = selectedYearIndex > 0 ? footprintYears[selectedYearIndex - 1] : null;
@@ -334,9 +316,9 @@ export default function MemoriesScreen() {
       {insightsReady ? <><Text style={[styles.sectionTitle, { color: readingTheme.text }]}>近况回顾</Text>
       <View style={[styles.reviewGroup, { backgroundColor: readingTheme.surface }]}>
         <View style={styles.reviewStrip}>
-          <ReviewMetric title="最近 7 天" entries={review.weekEntries} onPress={() => viewRecords(review.week, now)} />
+          <ReviewMetric title="最近 7 天" metric={review.weekMetric} onPress={() => viewRecords(review.week, now)} />
           <View style={[styles.reviewDivider, { backgroundColor: readingTheme.border }]} />
-          <ReviewMetric title={now.getMonth() + 1 + ' 月'} entries={review.monthEntries} onPress={() => viewRecords(review.month, now)} />
+          <ReviewMetric title={now.getMonth() + 1 + ' 月'} metric={review.monthMetric} onPress={() => viewRecords(review.month, now)} />
         </View>
       </View>
       <Pressable
@@ -392,7 +374,7 @@ export default function MemoriesScreen() {
         <Pressable accessibilityRole="button" accessibilityLabel={`选择足迹年份，当前 ${footprintYear} 年`} onPress={() => setYearPickerVisible(true)} style={styles.footprintYearTitle}><Text style={[styles.sectionTitle, styles.footprintSectionTitle, { color: readingTheme.text }]}>{footprintYear} 年足迹</Text></Pressable>
         <Pressable accessibilityLabel={nextYear ? `查看 ${nextYear} 年足迹` : '已经是最新年份'} disabled={!nextYear} onPress={() => nextYear && setSelectedYear(nextYear)} style={[styles.yearButton, { backgroundColor: readingTheme.surface }, !nextYear && styles.yearButtonDisabled]}><SymbolView name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }} size={19} tintColor={readingTheme.accent} /></Pressable>
       </View>
-      <Heatmap entries={entries} year={footprintYear} today={now} />
+      <Heatmap counts={review.days.get(footprintYear)} year={footprintYear} today={now} />
       </> : !indexError && <MemoryInsightsPlaceholder />}
     </ScrollView>
     <BottomSheet visible={Boolean(picker)} onClose={() => setPicker(null)} backgroundColor={readingTheme.background}
@@ -446,7 +428,7 @@ export default function MemoriesScreen() {
         )}
       </ScrollView>
     </BottomSheet>
-    <BottomSheet visible={yearPickerVisible} onClose={() => setYearPickerVisible(false)} backgroundColor={readingTheme.background} contentHeight={420} onShow={() => { const index = [...footprintYears].reverse().indexOf(footprintYear); requestAnimationFrame(() => yearListRef.current?.scrollTo({ y: Math.max(0, index * 58), animated: false })); }} sheetStyle={styles.yearPicker}><Text style={[styles.yearPickerTitle, { color: readingTheme.text }]}>选择足迹年份</Text><ScrollView ref={yearListRef} style={styles.yearList} showsVerticalScrollIndicator>{[...footprintYears].reverse().map((year) => { const count = footprintYearData.counts.get(year) ?? 0; const active = year === footprintYear; return <Pressable accessibilityRole="menuitem" key={year} onPress={() => { setSelectedYear(year); setYearPickerVisible(false); }} style={[styles.yearPickerItem, { borderBottomColor: readingTheme.border }, active && { backgroundColor: readingTheme.surface }]}><View><Text style={[styles.yearPickerItemTitle, { color: active ? colors.primary : readingTheme.text }]}>{year} 年</Text><Text style={[styles.yearPickerItemCount, { color: readingTheme.secondary }]}>{count ? `${count} 条记录` : '这一年还没有记录'}</Text></View>{active ? <Text style={[styles.check, { color: readingTheme.accent }]}>✓</Text> : null}</Pressable>; })}</ScrollView><Pressable onPress={() => setYearPickerVisible(false)} style={styles.yearPickerCancel}><Text style={[styles.yearPickerCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable></BottomSheet>
+    <BottomSheet visible={yearPickerVisible} onClose={() => setYearPickerVisible(false)} backgroundColor={readingTheme.background} contentHeight={420} onShow={() => { const index = [...footprintYears].reverse().indexOf(footprintYear); requestAnimationFrame(() => yearListRef.current?.scrollTo({ y: Math.max(0, index * 58), animated: false })); }} sheetStyle={styles.yearPicker}><Text style={[styles.yearPickerTitle, { color: readingTheme.text }]}>选择足迹年份</Text><ScrollView ref={yearListRef} style={styles.yearList} showsVerticalScrollIndicator>{[...footprintYears].reverse().map((year) => { const count = review.counts.get(year) ?? 0; const active = year === footprintYear; return <Pressable accessibilityRole="menuitem" key={year} onPress={() => { setSelectedYear(year); setYearPickerVisible(false); }} style={[styles.yearPickerItem, { borderBottomColor: readingTheme.border }, active && { backgroundColor: readingTheme.surface }]}><View><Text style={[styles.yearPickerItemTitle, { color: active ? colors.primary : readingTheme.text }]}>{year} 年</Text><Text style={[styles.yearPickerItemCount, { color: readingTheme.secondary }]}>{count ? `${count} 条记录` : '这一年还没有记录'}</Text></View>{active ? <Text style={[styles.check, { color: readingTheme.accent }]}>✓</Text> : null}</Pressable>; })}</ScrollView><Pressable onPress={() => setYearPickerVisible(false)} style={styles.yearPickerCancel}><Text style={[styles.yearPickerCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable></BottomSheet>
     <AppDialog visible={Boolean(hideTarget)} title="不再推荐这条记录？" message="记录仍保留在时间轴和搜索中。可在拾取方式的“不再推荐的记录”中恢复。" onClose={() => setHideTarget(null)} actions={[{ label: '取消', onPress: () => setHideTarget(null) }, { label: '不再推荐', tone: 'danger', onPress: async () => { setHideTarget(null); await hidePicked(); } }]} />
   </SafeAreaView>;
 }
@@ -474,35 +456,27 @@ function MemoryInsightsPlaceholder() {
   </View>;
 }
 
-function ReviewMetric({ title, entries, onPress }: { title: string; entries: MemoryEntryIndex[]; onPress: () => void }) {
+function ReviewMetric({ title, metric, onPress }: { title: string; metric: MemoryMetric; onPress: () => void }) {
   const { readingTheme } = useAppPreferences();
-  const media = entries.reduce((total, entry) => total + entry.imageCount, 0);
+  const { count, media } = metric;
   return <Pressable style={({ pressed }) => [styles.reviewMetric, pressed && styles.summaryLinkPressed]}
-    accessibilityRole="button" accessibilityLabel={'查看' + title + '的' + entries.length + '条记录'} onPress={onPress}>
+    accessibilityRole="button" accessibilityLabel={'查看' + title + '的' + count + '条记录'} onPress={onPress}>
     <Text style={[styles.reviewTitle, { color: readingTheme.accent }]}>{title} ›</Text>
-    <Text style={[styles.reviewValue, { color: readingTheme.text }]}>{entries.length} 条</Text>
+    <Text style={[styles.reviewValue, { color: readingTheme.text }]}>{count} 条</Text>
     <Text style={[styles.reviewLabel, { color: readingTheme.secondary }]}>{media} 个媒体</Text>
   </Pressable>;
 }
 
-const Heatmap = memo(function Heatmap({ entries, year, today }: { entries: MemoryEntryIndex[]; year: number; today: Date }) {
+const Heatmap = memo(function Heatmap({ counts, year, today }: { counts?: Map<string, number>; year: number; today: Date }) {
   const { readingTheme } = useAppPreferences();
   const scrollRef = useRef<ScrollView>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
   const [contentReady, setContentReady] = useState(false);
-  const counts = useMemo(() => { const map = new Map<string, number>(); entries.forEach((entry) => { const date = localDate(entry.occurredAt); if (date.getFullYear() !== year) return; const key = `${date.getMonth() + 1}-${date.getDate()}`; map.set(key, (map.get(key) ?? 0) + 1); }); return map; }, [entries, year]);
-  const first = new Date(year, 0, 1); const last = new Date(year, 11, 31);
-  const cursor = new Date(first); cursor.setDate(cursor.getDate() - ((cursor.getDay() + 6) % 7));
-  const weeks: Date[][] = [];
-  while (cursor <= last) { const week: Date[] = []; for (let day = 0; day < 7; day += 1) { week.push(new Date(cursor)); cursor.setDate(cursor.getDate() + 1); } weeks.push(week); }
-  const monthStarts = Array.from({ length: 12 }, (_, month) => {
-    const index = weeks.findIndex((week) => week.some((day) => day.getFullYear() === year && day.getMonth() === month && day.getDate() === 1));
-    return { month, index: Math.max(0, index) };
-  });
+  const { weeks, monthStarts } = useMemo(() => buildHeatmapGrid(year), [year]);
   const [selected, setSelected] = useState<Date | null>(null);
   const currentWeek = today.getFullYear() === year ? weeks.findIndex((week) => week.some((date) => sameDay(date, today))) : -1;
   const selectedDay = selected?.getFullYear() === year ? selected : null;
-  const selectedCount = selectedDay ? counts.get((selectedDay.getMonth() + 1) + '-' + selectedDay.getDate()) ?? 0 : 0;
+  const selectedCount = selectedDay ? counts?.get((selectedDay.getMonth() + 1) + '-' + selectedDay.getDate()) ?? 0 : 0;
   useEffect(() => {
     if (!contentReady || !viewportWidth) return;
     const x = currentWeek >= 0
@@ -515,7 +489,7 @@ const Heatmap = memo(function Heatmap({ entries, year, today }: { entries: Memor
       <View style={styles.heatContent}>
         <View style={styles.monthLabels}>{monthStarts.map(({ month, index }) => <Text key={month} style={[styles.monthLabel, { left: index * 11, color: readingTheme.secondary }]}>{month + 1}月</Text>)}</View>
         <View style={styles.heatmap}>{weeks.map((week, index) => <View key={index} style={styles.heatWeek}>{week.map((date) => {
-          const count = date.getFullYear() === year ? counts.get((date.getMonth() + 1) + '-' + date.getDate()) ?? 0 : -1;
+          const count = date.getFullYear() === year ? counts?.get((date.getMonth() + 1) + '-' + date.getDate()) ?? 0 : -1;
           const active = count > 0 && Boolean(selectedDay && sameDay(date, selectedDay));
           const cell = <View style={[styles.heatCell, { backgroundColor: readingTheme.border }, count < 0 && styles.heatOutside,
             count === 1 && styles.heatOne, count === 2 && styles.heatTwo, count >= 3 && styles.heatMany,
