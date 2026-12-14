@@ -1,5 +1,7 @@
+import { useAppPreferences } from '@/preferences/app-preferences';
 import type { ReactNode } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { colors, radii, spacing } from '@/theme/tokens';
@@ -29,6 +31,7 @@ export function BottomSheet({
   onShow,
   sheetStyle,
 }: BottomSheetProps) {
+  const { readingTheme } = useAppPreferences();
   const insets = useSafeAreaInsets();
   const { height, width } = useWindowDimensions();
   const bottomPadding = Math.max(insets.bottom, spacing.md);
@@ -48,7 +51,7 @@ export function BottomSheet({
           sheetStyle,
         ]}
       >
-        <View pointerEvents="none" style={styles.handleSlot}><View style={styles.handle} /></View>
+        <View pointerEvents="none" style={styles.handleSlot}><View style={[styles.handle, { backgroundColor: readingTheme.secondary }]} /></View>
         {scrollable ? <ScrollView
           key={scrollResetKey}
           bounces={false}

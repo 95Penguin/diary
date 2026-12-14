@@ -1,5 +1,8 @@
+import { LoadError, PageLoading, PageState } from '@/components/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import * as ImagePicker from 'expo-image-picker';
 import { SymbolView } from 'expo-symbols';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -8,7 +11,8 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import PagerView from 'react-native-pager-view';
 
-import { createFollowUpWithImages, deleteEntry, deleteFollowUp, getEntry, getFollowUpOrder, saveFollowUpOrder, saveMediaMetadata, setEntryFavorite, updateFollowUpWithImages } from '@/database/journal-repository';
+import { usePendingText } from '@/hooks/use-pending-text';
+import { getPendingText, createFollowUpWithImages, deleteEntry, deleteFollowUp, getEntry, getFollowUpOrder, saveFollowUpOrder, saveMediaMetadata, setEntryFavorite, updateFollowUpWithImages } from '@/database/journal-repository';
 import { EntryActionModal } from '@/components/entry-action-modal';
 import type { Entry, FollowUp } from '@/domain/journal';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
@@ -34,7 +38,19 @@ export default function EntryDetailScreen() {
   const { id, lit, saved, match, followUpId } = useLocalSearchParams<{ id: string; lit?: string; saved?: string; match?: string; followUpId?: string }>();
   const [entry, setEntry] = useState<Entry | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const updatingFavorite = useRef(false);
   const [followUp, setFollowUp] = useState('');
+  const pendingText = usePendingText(id, 'follow-up');
+  const typed = useRef(false);
+  useEffect(() => {
+    let active = true;
+    typed.current = false;
+    void getPendingText(db, 'follow-up', id).then((value) => {
+      if (active && !typed.current) setFollowUp(value ?? '');
+    }).catch(() => { /* A draft read failure must not block the entry. */ });
+    return () => { active = false; };
+  }, [db, id]);
   const [followUpImages, setFollowUpImages] = useState<PendingMedia[]>([]);
   const [sending, setSending] = useState(false);
   const [editingFollowUp, setEditingFollowUp] = useState<FollowUp | null>(null);
@@ -95,12 +111,11 @@ export default function EntryDetailScreen() {
     }
     finally { setLoading(false); }
   }, [db, id]);
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
-
-  function leaveDetail() {
-    if (router.canGoBack()) router.back();
-    else router.replace('/');
-  }
+  const reload = useCallback(() => {
+    setLoadError(false);
+    void load().catch(() => setLoadError(true));
+  }, [load]);
+  useFocusEffect(reload);
 
   function jumpToFollowUps() {
     Keyboard.dismiss();
@@ -112,16 +127,25 @@ export default function EntryDetailScreen() {
   }
 
   async function toggleFavorite() {
-    if (!entry) return;
+    if (!entry || updatingFavorite.current) return;
+    updatingFavorite.current = true;
     const next = !entry.favoritedAt;
     setEntry({ ...entry, favoritedAt: next ? new Date().toISOString() : null });
-    try { await setEntryFavorite(db, entry.id, next); }
-    catch { await load(); await showAppDialog({ title: '操作失败', message: '收藏状态没有保存，请稍后重试。' }); }
+    try {
+      await setEntryFavorite(db, entry.id, next);
+    } catch {
+      setEntry((current) => current?.id === entry.id ? { ...current, favoritedAt: entry.favoritedAt } : current);
+      await showAppDialog({ title: '操作失败', message: '收藏状态没有保存，请稍后重试。' });
+    } finally {
+      updatingFavorite.current = false;
+    }
   }
 
   async function addFollowUp() {
     if (!entry || (!followUp.trim() && !followUpImages.length) || sending) return;
     setSending(true);
+    typed.current = true;
+    await pendingText.flush();
     const persisted: string[] = [];
     try {
       const savedMedia = [];
@@ -276,15 +300,24 @@ export default function EntryDetailScreen() {
     catch { await showAppDialog({ title: '已保存', message: '修改已经保存，但页面暂时没有刷新出来。重新进入这一刻即可看到。' }); }
   }
 
-  if (loading) return <SafeAreaView style={styles.safe}><View style={styles.missing}><Text style={styles.loadingText}>正在打开这一刻…</Text></View></SafeAreaView>;
-  if (!entry) return <SafeAreaView style={styles.safe}><View style={styles.missing}><Text style={styles.missingTitle}>记录不存在</Text><Pressable onPress={leaveDetail}><Text style={styles.backLink}>返回时间轴</Text></Pressable></View></SafeAreaView>;
+  if (loading || loadError || !entry) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
+    <PageHeader title="这一刻" />
+    {loading ? <PageLoading /> : loadError ? <LoadError title="记录暂时没有加载出来" onRetry={() => { setLoading(true); reload(); }} />
+      : <PageState title="记录不存在" />}
+  </SafeAreaView>;
 
   return <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <View style={[styles.header, { borderBottomColor: readingTheme.border }]}><Pressable accessibilityLabel="返回" onPress={leaveDetail} hitSlop={12}><Text style={styles.back}>‹ 返回</Text></Pressable><Text style={[styles.headerTitle, { color: readingTheme.text }]}>这一刻</Text><View style={styles.headerActions}>{followUpJumpVisible ? <Pressable accessibilityLabel={`跳到后续，共 ${entry.followUps.length} 条`} onPress={jumpToFollowUps} hitSlop={8} style={[styles.followUpJump, { backgroundColor: readingTheme.surface }]}><Text style={styles.followUpJumpText}>↓ 后续 {entry.followUps.length}</Text></Pressable> : null}<Pressable accessibilityLabel={entry.favoritedAt ? '取消收藏' : '收藏'} onPress={() => void toggleFavorite()} hitSlop={12} style={styles.favoriteButton}><SymbolView name={{ ios: entry.favoritedAt ? 'bookmark.fill' : 'bookmark', android: entry.favoritedAt ? 'bookmark' : 'bookmark_border', web: entry.favoritedAt ? 'bookmark' : 'bookmark_border' }} size={19} tintColor={entry.favoritedAt ? colors.primary : readingTheme.secondary} /></Pressable><Pressable accessibilityLabel="记录操作" onPress={openEntryMenu} hitSlop={12}><Text style={[styles.menu, { color: readingTheme.secondary }]}>•••</Text></Pressable></View></View>
+      <PageHeader title="这一刻" expandedRight right={
+        <View style={styles.headerActions}>
+          {followUpJumpVisible ? <Pressable accessibilityRole="button" accessibilityLabel={`跳到后续，共 ${entry.followUps.length} 条`} onPress={jumpToFollowUps} hitSlop={{ top: 8, bottom: 8, right: 2, left: 6 }} style={[styles.followUpJump, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[styles.followUpJumpText, { color: readingTheme.accent }]}>↓ 后续 {entry.followUps.length}</Text></Pressable> : null}
+          <Pressable accessibilityRole="button" accessibilityLabel={entry.favoritedAt ? '取消收藏' : '收藏'} onPress={() => void toggleFavorite()} hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }} style={styles.favoriteButton}><SymbolView name={{ ios: entry.favoritedAt ? 'bookmark.fill' : 'bookmark', android: entry.favoritedAt ? 'bookmark' : 'bookmark_border', web: entry.favoritedAt ? 'bookmark' : 'bookmark_border' }} size={19} tintColor={entry.favoritedAt ? readingTheme.accent : readingTheme.secondary} /></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="记录操作" onPress={openEntryMenu} hitSlop={{ top: 10, bottom: 10, left: 2, right: 10 }}><Text style={[styles.menu, { color: readingTheme.secondary }]}>•••</Text></Pressable>
+        </View>
+      } />
       {savedVisible ? <View accessibilityLiveRegion="polite" pointerEvents="none" style={styles.savedToast}><Text style={styles.savedToastText}>✓ 已保存</Text></View> : null}
       <ScrollView ref={detailScrollRef} onLayout={(event) => { detailViewportHeightRef.current = event.nativeEvent.layout.height; updateFollowUpJumpVisibility(); }} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-        <Text style={styles.date}>{formatFullDate(entry.occurredAt)}</Text>
+        <Text style={[styles.date, { color: readingTheme.accent }]}>{formatFullDate(entry.occurredAt, 'long')}</Text>
         {entry.content ? <Text style={[styles.content, { color: readingBodyStyle.color, fontFamily: readingFontFamily, fontSize: 16 * fontScale, lineHeight: 26 * fontScale * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing }]}><MatchText text={entry.content} query={!followUpId ? activeMatch : ''} /></Text> : null}
         {entry.images.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.imageStrip}>
           {entry.images.map((image, index) => <Pressable accessibilityLabel={`查看媒体 ${index + 1}`} key={image.id} onPress={() => openImagePreview(entry.images, index)}><MediaThumbnail media={image} allowRuntimeVideoPoster style={styles.detailImage} /></Pressable>)}
@@ -292,12 +325,12 @@ export default function EntryDetailScreen() {
         {entry.mood || entry.weather || entry.locationName || entry.tags.length ? <View accessibilityLabel="记录信息" style={styles.metaSummary}>
           {entry.mood ? <Text style={[styles.metaItem, { backgroundColor: readingTheme.surface, color: readingTheme.secondary }]}>{entry.mood}</Text> : null}
           {entry.weather ? <Text style={[styles.metaItem, { backgroundColor: readingTheme.surface, color: readingTheme.secondary }]}>{entry.weather}</Text> : null}
-          {entry.locationName ? <Text numberOfLines={1} style={[styles.metaItem, styles.locationItem, { backgroundColor: readingTheme.surface, color: readingTheme.secondary }]}>⌖ {entry.locationName}</Text> : null}
+          {entry.locationName ? <Text numberOfLines={1} style={[styles.metaItem, styles.locationItem, { backgroundColor: readingTheme.surface, color: readingTheme.secondary }]}>⌖ <MatchText text={entry.locationName} query={!followUpId ? activeMatch : ''} /></Text> : null}
           {entry.tags.map((tag) => <Text key={tag} style={[styles.metaItem, { backgroundColor: readingTheme.surface, color: readingTheme.secondary }]}>#<MatchText text={tag} query={!followUpId ? activeMatch : ''} /></Text>)}
         </View> : null}
         <View style={styles.createdRow}>{entry.createdAt !== entry.occurredAt ? <Text style={[styles.created, { color: readingTheme.secondary }]}>记录于 {formatShortDateTime(entry.createdAt)}</Text> : <View />}<Text accessibilityLabel={`正文 ${countJournalCharacters(entry.content)} 字`} style={[styles.created, { color: readingTheme.secondary }]}>{countJournalCharacters(entry.content)} 字</Text></View>
         {entry.followUps.length ? <><View style={[styles.divider, { backgroundColor: readingTheme.border }]} />
-        <View onLayout={(event) => { followUpSectionYRef.current = event.nativeEvent.layout.y; updateFollowUpJumpVisibility(); }} style={styles.followUpHeading}><Text style={[styles.followUpTitle, { color: readingTheme.text }]}>后续</Text><View style={styles.followUpHeadingRight}><Text style={[styles.count, { color: readingTheme.secondary }]}>{entry.followUps.length} 条</Text>{entry.followUps.length > 1 ? <Pressable hitSlop={8} onPress={() => void toggleFollowUpOrder()} style={[styles.orderButton, { backgroundColor: readingTheme.surface }]}><Text style={styles.orderText}>{followUpOrder === 'asc' ? '正序' : '倒序'}</Text><View style={styles.orderChevron} /></Pressable> : null}</View></View>
+        <View onLayout={(event) => { followUpSectionYRef.current = event.nativeEvent.layout.y; updateFollowUpJumpVisibility(); }} style={styles.followUpHeading}><Text style={[styles.followUpTitle, { color: readingTheme.text }]}>后续</Text><View style={styles.followUpHeadingRight}><Text style={[styles.count, { color: readingTheme.secondary }]}>{entry.followUps.length} 条</Text>{entry.followUps.length > 1 ? <Pressable hitSlop={8} onPress={() => void toggleFollowUpOrder()} style={[styles.orderButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.orderText, { color: readingTheme.accent }]}>{followUpOrder === 'asc' ? '正序' : '倒序'}</Text><View style={styles.orderChevron} /></Pressable> : null}</View></View>
         {[...entry.followUps].sort((a, b) => followUpOrder === 'asc' ? a.createdAt.localeCompare(b.createdAt) : b.createdAt.localeCompare(a.createdAt)).map((item) => <View key={item.id} onLayout={(event) => { if (item.id === followUpId && !didScrollToMatch.current) { didScrollToMatch.current = true; const y = event.nativeEvent.layout.y; requestAnimationFrame(() => detailScrollRef.current?.scrollTo({ y: Math.max(0, y - 16), animated: true })); } }} style={styles.followUpItem}>
           <View style={styles.rail}><View style={[styles.dot, { backgroundColor: readingTheme.background }]} /><View style={[styles.line, { backgroundColor: readingTheme.border }]} /></View>
           <View style={styles.followUpBody}>
@@ -313,7 +346,7 @@ export default function EntryDetailScreen() {
           <Pressable accessibilityLabel="移除后续媒体" onPress={() => setFollowUpImages((current) => current.filter((_, itemIndex) => itemIndex !== index))} style={styles.pendingRemove}><Text style={styles.pendingRemoveText}>×</Text></Pressable>
         </View>)}</ScrollView> : null}
         {compressionStatus ? <Text style={[styles.compressionStatus, { color: readingTheme.secondary }]}>{compressionStatus}</Text> : null}
-        <View style={styles.inputBar}><TextInput multiline maxLength={2000} value={followUp} onChangeText={setFollowUp} placeholder="写一条后续……" placeholderTextColor={readingTheme.secondary} textAlignVertical="top" style={[styles.input, { backgroundColor: readingTheme.surface, color: readingTheme.text, fontFamily: readingFontFamily }]} /><Pressable accessibilityLabel="添加后续图片或视频" disabled={followUpImages.length >= 5 || sending || Boolean(compressionStatus)} hitSlop={6} onPress={() => setMediaMenuVisible(true)} style={[styles.imagePickerButton, { backgroundColor: readingTheme.surface, borderColor: readingTheme.border }]}><Text style={styles.imagePickerText}>＋</Text></Pressable><Pressable accessibilityLabel="发送后续" disabled={(!followUp.trim() && !followUpImages.length) || sending} onPress={() => void addFollowUp()} style={styles.sendButton}><Text style={[styles.send, ((!followUp.trim() && !followUpImages.length) || sending) && styles.disabled]}>{sending ? '发送中' : '发送'}</Text></Pressable></View>
+        <View style={styles.inputBar}><TextInput multiline maxLength={2000} editable={!sending} value={followUp} onChangeText={(value) => { typed.current = true; setFollowUp(value); pendingText.schedule(value || null); }} placeholder="写一条后续……" placeholderTextColor={readingTheme.secondary} textAlignVertical="top" style={[styles.input, { backgroundColor: readingTheme.surface, color: readingTheme.text, fontFamily: readingFontFamily }]} /><Pressable accessibilityLabel="添加后续图片或视频" disabled={followUpImages.length >= 5 || sending || Boolean(compressionStatus)} hitSlop={6} onPress={() => setMediaMenuVisible(true)} style={[styles.imagePickerButton, { backgroundColor: readingTheme.surface, borderColor: readingTheme.border }]}><Text style={[styles.imagePickerText, { color: readingTheme.accent }]}>＋</Text></Pressable><Pressable accessibilityLabel="发送后续" disabled={(!followUp.trim() && !followUpImages.length) || sending} onPress={() => void addFollowUp()} style={styles.sendButton}><Text style={[styles.send, ((!followUp.trim() && !followUpImages.length) || sending) && styles.disabled]}>{sending ? '发送中' : '发送'}</Text></Pressable></View>
       </View>
       <Modal visible={Boolean(editingFollowUp)} transparent animationType="fade" onRequestClose={() => { setEditingFollowUp(null); setEditFollowUpImages([]); }}>
         <KeyboardAvoidingView style={styles.modalKeyboard} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -321,7 +354,7 @@ export default function EntryDetailScreen() {
           <Text style={[styles.modalTitle, { color: readingTheme.text }]}>编辑</Text>
           {editFollowUpImages.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.editMediaRow}>{editFollowUpImages.map((image, index) => <View key={image.id} style={styles.editMediaItem}><MediaThumbnail media={image} allowRuntimeVideoPoster style={styles.editMedia} /><Pressable accessibilityLabel={`删除第 ${index + 1} 个后续媒体`} hitSlop={8} onPress={() => setEditFollowUpImages((current) => current.filter((item) => item.id !== image.id))} style={styles.editMediaRemove}><Text style={styles.pendingRemoveText}>×</Text></Pressable></View>)}</ScrollView> : null}
           <TextInput autoFocus multiline maxLength={2000} value={editValue} onChangeText={setEditValue} textAlignVertical="top" style={[styles.modalInput, { backgroundColor: readingTheme.surface, color: readingTheme.text, fontFamily: readingFontFamily }]} />
-          {!editValue.trim() && !editFollowUpImages.length ? <Text style={styles.editEmptyHint}>请保留文字或至少一个媒体；如需全部移除，可删除整条后续。</Text> : null}
+          {!editValue.trim() && !editFollowUpImages.length ? <Text style={[styles.editEmptyHint, { color: readingTheme.danger }]}>请保留文字或至少一个媒体；如需全部移除，可删除整条后续。</Text> : null}
           <View style={styles.modalActions}><Pressable onPress={() => { setEditingFollowUp(null); setEditFollowUpImages([]); }}><Text style={[styles.modalCancel, { color: readingTheme.secondary }]}>取消</Text></Pressable><Pressable disabled={!editValue.trim() && !editFollowUpImages.length} onPress={() => void saveFollowUpEdit()}><Text style={[styles.modalSave, (!editValue.trim() && !editFollowUpImages.length) && styles.disabled]}>保存</Text></Pressable></View>
         </View></View>
         </KeyboardAvoidingView>
@@ -360,9 +393,7 @@ function MatchText({ text, query }: { text: string; query: string }) {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background }, flex: { flex: 1 },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-  savedToast: { position: 'absolute', top: 62, zIndex: 20, alignSelf: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.text }, savedToastText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
-  back: { color: colors.primary, fontSize: 13 }, headerTitle: { position: 'absolute', left: 0, right: 0, color: colors.text, fontFamily: fonts.serif, fontSize: 16, lineHeight: 24, fontWeight: '600', textAlign: 'center', includeFontPadding: false }, headerActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm }, followUpJump: { minHeight: 28, justifyContent: 'center', paddingHorizontal: spacing.sm, borderRadius: radii.pill }, followUpJumpText: { color: colors.primary, fontSize: 10, fontWeight: '600' }, favoriteButton: { width: 28, height: 36, alignItems: 'center', justifyContent: 'center' }, menu: { color: colors.textSecondary, letterSpacing: 2 },
+  savedToast: { position: 'absolute', top: 62, zIndex: 20, alignSelf: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.text }, savedToastText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' }, headerActions: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: spacing.xs }, followUpJump: { flexShrink: 1, minHeight: 28, justifyContent: 'center', paddingHorizontal: spacing.xs, borderRadius: radii.pill }, followUpJumpText: { color: colors.primary, fontSize: 10, fontWeight: '600' }, favoriteButton: { width: 28, height: 36, alignItems: 'center', justifyContent: 'center' }, menu: { color: colors.textSecondary, letterSpacing: 2 },
   scroll: { paddingHorizontal: spacing.xl, paddingTop: spacing.lg, paddingBottom: spacing.xl },
   date: { color: colors.primary, fontSize: 11, fontWeight: '700' }, content: { marginTop: spacing.md, color: colors.text, fontFamily: fonts.serif, fontSize: 17, lineHeight: 27, includeFontPadding: false }, matchHighlight: { color: colors.text, backgroundColor: colors.highlight, fontWeight: '700' }, metaSummary: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs, marginTop: spacing.md }, metaItem: { overflow: 'hidden', paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radii.pill, color: colors.textSecondary, fontSize: 10 }, locationItem: { maxWidth: '100%' }, createdRow: { minHeight: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   imageStrip: { gap: spacing.sm, paddingTop: spacing.md }, detailImage: { width: 112, height: 112, borderRadius: radii.md, backgroundColor: 'transparent' },
@@ -371,11 +402,10 @@ const styles = StyleSheet.create({
   orderButton: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radii.pill, backgroundColor: colors.surfaceMuted }, orderText: { color: colors.primary, fontSize: 10, lineHeight: 14 }, orderChevron: { width: 5, height: 5, marginTop: -2, borderRightWidth: 1.25, borderBottomWidth: 1.25, borderColor: colors.primary, transform: [{ rotate: '45deg' }] },
   followUpItem: { flexDirection: 'row', minHeight: 44 }, rail: { width: 20, alignItems: 'center' }, dot: { width: 8, height: 8, marginTop: 4, borderRadius: 4, borderWidth: 2, borderColor: colors.primary, backgroundColor: colors.background }, line: { width: 1, flex: 1, marginVertical: 3, backgroundColor: colors.border },
   followUpBody: { flex: 1, paddingBottom: spacing.sm }, followUpMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, followUpTime: { color: colors.textFaint, fontSize: 10 }, followUpMenu: { minWidth: 28, color: colors.textSecondary, textAlign: 'right', letterSpacing: 1 }, followUpText: { marginTop: 1, color: colors.text, fontSize: 13, lineHeight: 20 }, followUpImageRow: { flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm }, followUpImage: { width: 72, height: 72, borderRadius: radii.sm },
-  inputArea: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }, compressionStatus: { marginBottom: spacing.xs, fontSize: 10, textAlign: 'right' }, inputBar: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm }, imagePickerButton: { width: 32, height: 32, marginBottom: 5, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 16 }, imagePickerText: { color: colors.primary, fontSize: 18, lineHeight: 20, fontWeight: '400' }, pendingImages: { flexDirection: 'row', gap: spacing.sm, paddingTop: 5, paddingBottom: spacing.sm }, pendingImage: { width: 50, height: 50, borderRadius: radii.sm }, pendingSorting: { borderWidth: 2, borderColor: colors.primary, borderRadius: radii.sm }, pendingRemove: { position: 'absolute', top: -5, right: -5, width: 18, height: 18, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: colors.overlay }, pendingRemoveText: { color: '#FFFFFF', fontSize: 14, lineHeight: 16 },
+  inputArea: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }, compressionStatus: { marginBottom: spacing.xs, fontSize: 10, textAlign: 'right' }, inputBar: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm }, imagePickerButton: { width: 32, height: 32, marginBottom: 5, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 16 }, imagePickerText: { color: colors.primary, fontSize: 18, lineHeight: 20, fontWeight: '400' }, pendingImages: { flexDirection: 'row', gap: spacing.sm, paddingTop: 5, paddingBottom: spacing.sm }, pendingImage: { width: 50, height: 50, borderRadius: radii.sm }, pendingRemove: { position: 'absolute', top: -5, right: -5, width: 18, height: 18, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: colors.overlay }, pendingRemoveText: { color: '#FFFFFF', fontSize: 14, lineHeight: 16 },
   input: { flex: 1, minHeight: 42, maxHeight: 104, paddingHorizontal: spacing.md, paddingVertical: 10, borderRadius: radii.md, backgroundColor: colors.surfaceMuted, color: colors.text, fontSize: 13, lineHeight: 20, includeFontPadding: false }, sendButton: { minHeight: 42, justifyContent: 'center', paddingBottom: 1 }, send: { color: colors.primary, fontSize: 12, fontWeight: '700' }, disabled: { opacity: 0.3 },
-  missing: { flex: 1, alignItems: 'center', justifyContent: 'center' }, loadingText: { color: colors.textFaint, fontSize: 12 }, missingTitle: { fontFamily: fonts.serif, fontSize: 18 }, backLink: { marginTop: spacing.lg, color: colors.primary },
   modalKeyboard: { flex: 1 }, modalOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xxl, backgroundColor: colors.overlay }, modalCard: { width: '100%', padding: spacing.xl, borderRadius: radii.lg, backgroundColor: colors.surface }, modalTitle: { fontFamily: fonts.serif, fontSize: 18, fontWeight: '600' },
   editMediaRow: { gap: spacing.sm, paddingTop: spacing.lg, paddingHorizontal: 5 }, editMediaItem: { position: 'relative' }, editMedia: { width: 64, height: 64, borderRadius: radii.sm }, editMediaRemove: { position: 'absolute', top: -6, right: -6, width: 20, height: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: colors.overlay }, editEmptyHint: { marginTop: spacing.sm, color: colors.danger, fontSize: 10, lineHeight: 15 },
   modalInput: { minHeight: 120, marginTop: spacing.lg, padding: spacing.md, borderRadius: radii.md, backgroundColor: colors.surfaceMuted, color: colors.text, fontSize: 15, lineHeight: 23 }, modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.xxl, marginTop: spacing.xl }, modalCancel: { color: colors.textSecondary }, modalSave: { color: colors.primary, fontWeight: '700' },
-  previewOverlay: { flex: 1, backgroundColor: '#111111F2' }, previewScroller: { flex: 1 }, previewPage: { height: '100%', alignItems: 'center', justifyContent: 'center' }, previewImage: { width: '100%', height: '100%' }, previewCloseButton: { position: 'absolute', top: 48, right: 20, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }, previewClose: { color: '#FFFFFF', fontSize: 34, lineHeight: 38 }, previewCount: { position: 'absolute', bottom: 42, alignSelf: 'center', overflow: 'hidden', paddingHorizontal: spacing.md, paddingVertical: 5, borderRadius: radii.pill, backgroundColor: '#00000080', color: '#FFFFFF', fontSize: 12 },
+  previewOverlay: { flex: 1, backgroundColor: '#111111F2' }, previewScroller: { flex: 1 }, previewPage: { height: '100%', alignItems: 'center', justifyContent: 'center' }, previewCloseButton: { position: 'absolute', top: 48, right: 20, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }, previewClose: { color: '#FFFFFF', fontSize: 34, lineHeight: 38 }, previewCount: { position: 'absolute', bottom: 42, alignSelf: 'center', overflow: 'hidden', paddingHorizontal: spacing.md, paddingVertical: 5, borderRadius: radii.pill, backgroundColor: '#00000080', color: '#FFFFFF', fontSize: 12 },
 });

@@ -1,6 +1,7 @@
+import { LoadError, PageLoading } from '@/components/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -174,13 +175,7 @@ export default function SummariesScreen() {
 
   return (
     <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-      <View style={[styles.header, { borderBottomColor: readingTheme.border }]}>
-        <Pressable accessibilityLabel="返回" hitSlop={12} onPress={() => router.back()}>
-          <Text style={styles.back}>‹ 返回</Text>
-        </Pressable>
-        <Text style={[styles.title, { color: readingTheme.text }]}>时光总结</Text>
-        <View style={styles.headerSpace} />
-      </View>
+      <PageHeader title="时光总结" />
 
       <View style={[styles.segmented, { backgroundColor: readingTheme.surface }]}>
         {PERIODS.map((item) => (
@@ -211,9 +206,9 @@ export default function SummariesScreen() {
       </View>
 
       {loading && !overview ? (
-        <ActivityIndicator color={colors.primary} style={styles.loader} />
+        <PageLoading />
       ) : loadError && !overview ? (
-        <View style={styles.failure}><Text style={[styles.failureTitle, { color: readingTheme.text }]}>时光总结暂时没有加载出来</Text><Text style={[styles.failureText, { color: readingTheme.secondary }]}>记录仍保存在本机，可以重新加载。</Text><Pressable onPress={() => void load()} style={styles.retry}><Text style={styles.retryText}>重新加载</Text></Pressable></View>
+        <LoadError title="时光总结暂时没有加载出来" onRetry={() => void load()} />
       ) : overview ? (
         <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
           <View style={[styles.hero, { backgroundColor: readingTheme.surface }]}>
@@ -290,14 +285,14 @@ export default function SummariesScreen() {
           {period === 'year' ? (
             <>
               <Text style={[styles.sectionTitle, { color: readingTheme.text }]}>这一年的代表时刻</Text>
-              {annualMoments.length ? <View style={styles.momentStack}>{annualMoments.map((moment) => <Pressable key={moment.id} onPress={() => router.push({ pathname: '/entry/[id]', params: { id: moment.id } })} style={({ pressed }) => [styles.momentCard, { backgroundColor: readingTheme.surface }, pressed && styles.momentPressed]}><View style={styles.momentHeader}><Text style={styles.momentLabel}>{moment.label}</Text><Text style={[styles.momentDate, { color: readingTheme.secondary }]}>{compactDate(moment.occurredAt)}</Text></View><Text numberOfLines={3} style={[styles.momentContent, { color: readingTheme.text, fontFamily: readingFontFamily }]}>{moment.content || '这一刻没有写下文字'}</Text><Text style={[styles.momentMeta, { color: readingTheme.secondary }]}>{moment.characters} 字{moment.media ? ` · ${moment.media} 个媒体` : ''}</Text></Pressable>)}</View> : <View style={[styles.annualEmpty, { backgroundColor: readingTheme.surface }]}><Text style={[styles.annualEmptyTitle, { color: readingTheme.text }]}>这一年还是一张空白页</Text><Text style={[styles.annualEmptyText, { color: readingTheme.secondary }]}>可以先看看全年足迹，或者切换到有记录的年份。</Text></View>}
+              {annualMoments.length ? <View style={styles.momentStack}>{annualMoments.map((moment) => <Pressable key={moment.id} onPress={() => router.push({ pathname: '/entry/[id]', params: { id: moment.id } })} style={({ pressed }) => [styles.momentCard, { backgroundColor: readingTheme.surface }, pressed && styles.momentPressed]}><View style={styles.momentHeader}><Text style={[styles.momentLabel, { color: readingTheme.accent }]}>{moment.label}</Text><Text style={[styles.momentDate, { color: readingTheme.secondary }]}>{compactDate(moment.occurredAt)}</Text></View><Text numberOfLines={3} style={[styles.momentContent, { color: readingTheme.text, fontFamily: readingFontFamily }]}>{moment.content || '这一刻没有写下文字'}</Text><Text style={[styles.momentMeta, { color: readingTheme.secondary }]}>{moment.characters} 字{moment.media ? ` · ${moment.media} 个媒体` : ''}</Text></Pressable>)}</View> : <View style={[styles.annualEmpty, { backgroundColor: readingTheme.surface }]}><Text style={[styles.annualEmptyTitle, { color: readingTheme.text }]}>这一年还是一张空白页</Text><Text style={[styles.annualEmptyText, { color: readingTheme.secondary }]}>可以先看看全年足迹，或者切换到有记录的年份。</Text></View>}
               <Text style={[styles.sectionTitle, { color: readingTheme.text }]}>全年记录</Text>
               <YearHeatmap data={heatmap} year={new Date(overview.current.range.start).getFullYear()} />
             </>
           ) : null}
         </ScrollView>
       ) : null}
-      <BottomSheet visible={yearPickerVisible} onClose={() => setYearPickerVisible(false)} backgroundColor={readingTheme.background} contentHeight={420} sheetStyle={styles.yearPicker}><Text style={[styles.yearPickerTitle, { color: readingTheme.text }]}>选择回顾年份</Text><ScrollView style={styles.yearList} showsVerticalScrollIndicator>{[...yearOptions].reverse().map((item) => { const active = item.year === anchor.getFullYear(); return <Pressable accessibilityRole="menuitem" key={item.year} onPress={() => selectYear(item.year)} style={[styles.yearItem, { borderBottomColor: readingTheme.border }, active && { backgroundColor: readingTheme.surface }]}><View><Text style={[styles.yearItemTitle, { color: active ? colors.primary : readingTheme.text }]}>{item.year} 年</Text><Text style={[styles.yearItemCount, { color: readingTheme.secondary }]}>{item.count ? `${item.count} 条记录` : '这一年还没有记录'}</Text></View>{active ? <Text style={styles.yearCheck}>✓</Text> : null}</Pressable>; })}</ScrollView><Pressable onPress={() => setYearPickerVisible(false)} style={styles.yearCancel}><Text style={[styles.yearCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable></BottomSheet>
+      <BottomSheet visible={yearPickerVisible} onClose={() => setYearPickerVisible(false)} backgroundColor={readingTheme.background} contentHeight={420} sheetStyle={styles.yearPicker}><Text style={[styles.yearPickerTitle, { color: readingTheme.text }]}>选择回顾年份</Text><ScrollView style={styles.yearList} showsVerticalScrollIndicator>{[...yearOptions].reverse().map((item) => { const active = item.year === anchor.getFullYear(); return <Pressable accessibilityRole="menuitem" key={item.year} onPress={() => selectYear(item.year)} style={[styles.yearItem, { borderBottomColor: readingTheme.border }, active && { backgroundColor: readingTheme.surface }]}><View><Text style={[styles.yearItemTitle, { color: active ? colors.primary : readingTheme.text }]}>{item.year} 年</Text><Text style={[styles.yearItemCount, { color: readingTheme.secondary }]}>{item.count ? `${item.count} 条记录` : '这一年还没有记录'}</Text></View>{active ? <Text style={[styles.yearCheck, { color: readingTheme.accent }]}>✓</Text> : null}</Pressable>; })}</ScrollView><Pressable onPress={() => setYearPickerVisible(false)} style={styles.yearCancel}><Text style={[styles.yearCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable></BottomSheet>
     </SafeAreaView>
   );
 }
@@ -314,7 +309,7 @@ function Highlight({
   const { readingTheme } = useAppPreferences();
   return (
     <View style={styles.highlightCell}>
-      <Text style={styles.highlightLabel}>{label}</Text>
+      <Text style={[styles.highlightLabel, { color: readingTheme.accent }]}>{label}</Text>
       <Text numberOfLines={1} style={[styles.highlightValue, { color: readingTheme.text }]}>
         {value}
       </Text>
@@ -502,10 +497,6 @@ function YearHeatmap({ data, year }: { data: StatisticsHeatmapDay[]; year: numbe
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth },
-  back: { color: colors.primary, fontSize: 13 },
-  title: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' },
-  headerSpace: { width: 42 },
   segmented: { flexDirection: 'row', marginHorizontal: spacing.xl, marginTop: spacing.sm, padding: 2, borderRadius: radii.pill },
   segment: { flex: 1, minHeight: 30, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill },
   segmentActive: { backgroundColor: colors.primary },
@@ -516,8 +507,6 @@ const styles = StyleSheet.create({
   periodArrowDisabled: { opacity: 0.22 },
   periodTitle: { fontFamily: fonts.serif, fontSize: 15, fontWeight: '600' },
   periodTitleButton: { minWidth: 120, minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3 },
-  loader: { marginTop: 100 },
-  failure: { alignItems: 'center', paddingHorizontal: spacing.xxl, paddingTop: 90 }, failureTitle: { fontFamily: fonts.serif, fontSize: 18, fontWeight: '600' }, failureText: { marginTop: spacing.sm, fontSize: 11, lineHeight: 18, textAlign: 'center' }, retry: { marginTop: spacing.lg, paddingHorizontal: spacing.xl, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.primary }, retryText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
   scroll: { paddingHorizontal: spacing.xl, paddingBottom: 36 },
   hero: { padding: spacing.md, borderRadius: radii.lg },
   heroEyebrow: { fontSize: 9 },
@@ -568,7 +557,4 @@ const styles = StyleSheet.create({
   momentStack: { gap: spacing.sm }, momentCard: { padding: spacing.md, borderRadius: radii.lg }, momentPressed: { opacity: 0.62 }, momentHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, momentLabel: { color: colors.primary, fontSize: 10, fontWeight: '700' }, momentDate: { fontSize: 9 }, momentContent: { marginTop: spacing.sm, fontSize: 13, lineHeight: 20 }, momentMeta: { marginTop: spacing.sm, fontSize: 9 },
   annualEmpty: { alignItems: 'center', padding: spacing.xl, borderRadius: radii.lg }, annualEmptyTitle: { fontFamily: fonts.serif, fontSize: 14, fontWeight: '600' }, annualEmptyText: { marginTop: spacing.xs, fontSize: 10, textAlign: 'center' },
   yearPicker: { paddingTop: spacing.xxl }, yearPickerTitle: { paddingHorizontal: spacing.xl, paddingBottom: spacing.md, fontFamily: fonts.serif, fontSize: 18, fontWeight: '600', textAlign: 'center' }, yearList: { flex: 1 }, yearItem: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth }, yearItemTitle: { fontSize: 14, fontWeight: '700' }, yearItemCount: { marginTop: 2, fontSize: 10 }, yearCheck: { color: colors.primary, fontSize: 15, fontWeight: '700' }, yearCancel: { minHeight: 48, alignItems: 'center', justifyContent: 'center' }, yearCancelText: { fontSize: 12, fontWeight: '600' },
-  exportHint: { marginTop: spacing.md, padding: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.lg },
-  exportHintTitle: { fontSize: 11, fontWeight: '700' },
-  exportHintText: { marginTop: spacing.xs, fontSize: 10 },
 });

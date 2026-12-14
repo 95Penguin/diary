@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { useAppPreferences } from '@/preferences/app-preferences';

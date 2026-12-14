@@ -4,9 +4,13 @@ export function formatTime(iso: string) {
   return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso));
 }
 
-export function formatFullDate(iso: string) {
+export function formatListDateTime(iso: string) {
+  return toLocalDateTimeInput(iso).replace(/-/g, '.');
+}
+
+export function formatFullDate(iso: string, weekday: 'short' | 'long' = 'short') {
   return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric', month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+    year: 'numeric', month: 'long', day: 'numeric', weekday, hour: '2-digit', minute: '2-digit', hour12: false,
   }).format(new Date(iso));
 }
 
@@ -14,12 +18,12 @@ export function formatShortDateTime(iso: string) {
   const date = new Date(iso);
   const today = new Date();
   if (date.toDateString() === today.toDateString()) return `今天 ${formatTime(iso)}`;
-  return new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+  return new Intl.DateTimeFormat('zh-CN', { year: date.getFullYear() !== today.getFullYear() ? 'numeric' : undefined, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
 }
 
-export function groupLabel(iso: string) {
+export function groupLabel(iso: string, reference = new Date()) {
   const date = startOfDay(new Date(iso));
-  const today = startOfDay(new Date());
+  const today = startOfDay(reference);
   const diff = Math.round((today.getTime() - date.getTime()) / DAY_MS);
   if (diff === 0) return '今天';
   if (diff === 1) return '昨天';

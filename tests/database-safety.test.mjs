@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  listDrafts, saveDraft,
+  getLegacyExportAt, getLastExportAt, recordVerifiedBackup, getPendingText, setPendingText, updateEntryWithDetails,
   addMetadataItem,
   applyCoordinatesToLocation,
   batchAddEntryTag,
@@ -33,6 +35,12 @@ import {
   listJournalMedia,
   listMemoryEntryIndex,
   listMemoryTagIndex,
+  listMemoryAttributeIndex,
+  restoreMemoryRecommendation,
+  listSuppressedMemoryEntryIds,
+  suppressMemoryEntry,
+  countEntriesMatchingFilters,
+  deleteFollowUp,
   removeLocationEverywhere,
   renameTagEverywhere,
   saveLocationDetail,
@@ -50,6 +58,7 @@ import {
 import { DATABASE_VERSION, migrateDatabase } from '../src/database/migrate.ts';
 import { cleanupOrphanMediaMetadata, removeMissingLibraryMediaReference, updateLibraryMediaThumbnail } from '../src/database/media-maintenance.ts';
 import { getJournalTemplateSettings, saveJournalTemplate } from '../src/database/template-repository.ts';
+import { parseJournalBackup } from '../src/utils/backup-import.ts';
 import { createTestDatabase } from './sqlite-test-adapter.mjs';
 
 function backupFixture() {
@@ -399,9 +408,11 @@ test('timeline combines time-independent tag, location and mood filters', async 
   await importJournalBackup(db, matching);
   await importJournalBackup(db, other);
 
-  const page = await listEntryPage(db, {
-    filters: { tag: '测试', location: '北京', mood: '平静' },
-  });
+  const filters = { tag: '测试', location: '北京', mood: '平静' };
+  const page = await listEntryPage(db, { filters });
+  assert.equal((await getEntry(db, 'entry-1', filters)).id, 'entry-1');
+  assert.equal(await getEntry(db, 'entry-2', filters), null);
+  assert.equal(await getEntry(db, 'entry-1', { ...filters, tag: '其他' }), null);
   assert.deepEqual(page.entries.map((entry) => entry.id), ['entry-1']);
 });
 
@@ -552,12 +563,21 @@ test('restore merge keeps newer local content and accepts a newer backup', async
   const source = backupFixture();
   await importJournalBackup(db, source);
 
+  const original = await createJournalExport(db);
   const older = structuredClone(source);
   older.entries[0].content = '不应覆盖';
+  older.followUps[0].updatedAt = '2026-07-25T00:00:00.000Z';
+  older.tags[0].label = '已移除标签';
+  older.images[0].localUri = 'file:///stale.jpg';
+  older.followUpImages[0].localUri = 'file:///old-follow-up.jpg';
   older.entries[0].updatedAt = '2026-07-25T00:00:00.000Z';
   assert.equal((await importJournalBackup(db, older)).updatedEntries, 0);
   assert.equal((await getEntry(db, 'entry-1')).content, '原始正文');
 
+  const kept = await createJournalExport(db);
+  assert.deepEqual(kept.tags, original.tags);
+  assert.deepEqual(kept.images, original.images);
+  assert.deepEqual(kept.followUpImages, original.followUpImages);
   const newer = structuredClone(source);
   newer.entries[0].content = '新的正文';
   newer.entries[0].updatedAt = '2026-07-27T13:00:00.000Z';
@@ -834,4 +854,188 @@ test('timeline date jump chooses the nearest earlier record and falls back to th
   assert.deepEqual(await findTimelineJumpTarget(db, nextLocalDay), { occurredAt: '2026-07-26T12:00:00.000Z', exact: true });
   assert.deepEqual(await findTimelineJumpTarget(db, '2020-01-01T00:00:00.000Z'), { occurredAt: '2026-07-26T12:00:00.000Z', exact: false });
   assert.equal(await findTimelineJumpTarget(db, '2026-07-28T00:00:00.000Z', { tag: '不存在' }), null);
+});
+
+test('only a complete verified backup moves the reminder baseline forward', async (t) => {
+  const db = await setup();
+  t.after(() => db.close());
+  const old = '2026-10-01T12:00:00.000Z';
+  const next = '2026-11-01T12:00:00.000Z';
+  await db.runAsync("INSERT INTO kv_store (key, value) VALUES ('last-export-at', ?)", old);
+  assert.equal(await getLegacyExportAt(db), old);
+  assert.equal(await getLastExportAt(db), null);
+  await recordVerifiedBackup(db, old, 1);
+  assert.equal(await getLastExportAt(db), null);
+  await recordVerifiedBackup(db, next, 0);
+  await recordVerifiedBackup(db, old, 0);
+  await recordVerifiedBackup(db, '2026-12-01T12:00:00.000Z', 2);
+  assert.equal(await getLastExportAt(db), next);
+});
+
+test('interrupted edits stay local and clear only after the corresponding commit', async (t) => {
+  const db = await setup();
+  t.after(() => db.close());
+  const occurredAt = '2026-01-01T01:00:00.000Z';
+  const id = await createEntry(db, { content: '原文', occurredAt });
+  await setPendingText(db, 'edit', id, '临时内容');
+  await setPendingText(db, 'follow-up', id, '未发送');
+  assert.equal((await getEntry(db, id)).content, '原文');
+  assert.doesNotMatch(JSON.stringify(await createJournalExport(db)), /临时内容|未发送/);
+  await updateEntryWithDetails(db, id, { content: '新正文', occurredAt }, [], []);
+  assert.equal(await getPendingText(db, 'edit', id), null);
+  assert.equal(await getPendingText(db, 'follow-up', id), '未发送');
+  await createFollowUpWithImages(db, id, '已发送', []);
+  assert.equal(await getPendingText(db, 'follow-up', id), null);
+  await setPendingText(db, 'edit', id, '再修改');
+  await setPendingText(db, 'edit', id, null);
+  assert.equal((await getEntry(db, id)).content, '新正文');
+  await setPendingText(db, 'edit', id, '未保存');
+  await deleteEntry(db, id);
+  await permanentlyDeleteEntry(db, id);
+  assert.equal(await getPendingText(db, 'edit', id), null);
+});
+
+test('search filters combine with keywords and count the same rows as the preview', async (t) => {
+  const db = await setup();
+  t.after(() => db.close());
+  await importJournalBackup(db, backupFixture());
+  await setEntryFavorite(db, 'entry-1', true);
+  await createEntry(db, { content: '原始后续', occurredAt: '2026-07-26T10:00:00.000Z', locationName: '北京' });
+  const filters = { tag: '测试', mood: '平静', location: '北京', weather: '晴', media: 'image', favorite: 'yes', followUp: 'yes' };
+  const page = await searchEntrySummaries(db, '原始后续', { filters });
+  assert.equal(page.results.length, 1);
+  assert.equal(await countEntriesMatchingFilters(db, filters, '原始后续'), 1);
+  assert.equal(await countEntriesMatchingFilters(db, filters, '其他关键词'), 0);
+  assert.deepEqual(page.results[0].sources, ['followUp']);
+  assert.equal(page.results[0].matchingFollowUpId, 'follow-up-1');
+  assert.equal(page.results[0].mediaCount, 2);
+  assert.equal(page.results[0].favorite, true);
+  assert.equal((await listEntryPage(db, { filters })).entries[0].id, 'entry-1');
+  assert.equal((await searchEntrySummaries(db, '原始后续', { filters: { ...filters, weather: '雪' } })).results.length, 0);
+  assert.equal((await searchEntrySummaries(db, ' ', { filters: { ...filters, media: 'video' } })).results.length, 1);
+  assert.equal((await searchEntrySummaries(db, ' ')).results.length, 0);
+});
+
+test('media and follow-up filters ignore deleted comments and the recycle bin', async (t) => {
+  const db = await setup();
+  t.after(() => db.close());
+  await importJournalBackup(db, backupFixture());
+  const plain = await createEntry(db, { content: '文字', occurredAt: '2026-07-26T15:00:00.000Z' });
+  const ids = async (filters) => (await searchEntrySummaries(db, '', { filters })).results.map((item) => item.entry.id);
+  assert.deepEqual(await ids({ media: 'none' }), [plain]);
+  assert.deepEqual(await ids({ followUp: 'no' }), [plain]);
+  assert.deepEqual(await ids({ media: 'image' }), ['entry-1']);
+  assert.equal((await listMemoryEntryIndex(db)).find((entry) => entry.id === 'entry-1').imageCount, 2);
+  await deleteFollowUp(db, 'follow-up-1');
+  assert.deepEqual(await ids({ media: 'image' }), []);
+  assert.deepEqual(await ids({ followUp: 'yes' }), []);
+  assert.deepEqual(await ids({ followUp: 'no', media: 'any' }), ['entry-1']);
+  assert.deepEqual(await ids({ media: 'video' }), ['entry-1']);
+  assert.equal((await listMemoryEntryIndex(db)).find((entry) => entry.id === 'entry-1').imageCount, 1);
+  await deleteEntry(db, 'entry-1');
+  assert.deepEqual(await ids({ media: 'any' }), []);
+});
+
+test('location keywords work outside the trigram index and treat SQL wildcards literally', async (t) => {
+  const db = await setup();
+  t.after(() => db.close());
+  const id = await createEntry(db, { content: '散步', occurredAt: '2025-11-12T01:02:00.000Z', locationName: '海边公园_100%' });
+  await createEntry(db, { content: '散步', occurredAt: '2025-11-12T01:02:00.000Z', locationName: '海边公园A1000' });
+  for (const query of ['海边公园_100%', '_', '%']) {
+    const page = await searchEntrySummaries(db, query);
+    assert.deepEqual(page.results.map((row) => row.entry.id), [id]);
+    assert.deepEqual(page.results[0].sources, ['location']);
+    assert.equal(page.results[0].matchingLocation, '海边公园_100%');
+    assert.equal((await searchEntries(db, query))[0].entry.id, id);
+  }
+});
+
+test('drilling into a day uses local midnight boundaries and stable filter-only pages', async (t) => {
+  const db = await setup();
+  t.after(() => db.close());
+  const ids = [];
+  for (const hour of [-1, 0, 13, 13, 23, 24]) {
+    ids.push(await createEntry(db, { content: '回顾', occurredAt: new Date(2024, 1, 29, hour).toISOString() }));
+  }
+  const filters = { time: 'range:2024-02-29:2024-02-29' };
+  const first = await searchEntrySummaries(db, '', { filters, limit: 2 });
+  const second = await searchEntrySummaries(db, '', { filters, limit: 2, offset: 2 });
+  assert.equal(first.hasMore, true);
+  assert.equal(second.hasMore, false);
+  const results = [...first.results, ...second.results];
+  assert.deepEqual(new Set(results.map((item) => item.entry.id)), new Set(ids.slice(1, -1)));
+  assert.ok(results.every((item) => !item.sources.length && !item.matchingFollowUpId));
+  assert.equal(await countEntriesMatchingFilters(db, filters), results.length);
+});
+
+test('hidden memories can be recommended again without touching the original journal', async (t) => {
+  const db = await setup();
+  t.after(() => db.close());
+  await importJournalBackup(db, backupFixture());
+  const before = await getEntry(db, 'entry-1');
+  assert.deepEqual(await listMemoryAttributeIndex(db, 'mood'), [{ entryId: 'entry-1', label: '平静' }]);
+  assert.deepEqual(await listMemoryAttributeIndex(db, 'location'), [{ entryId: 'entry-1', label: '北京' }]);
+  assert.deepEqual(await listSuppressedMemoryEntryIds(db), ['entry-1']);
+  assert.equal(await getRandomMemoryEntry(db, '2027-01-01T00:00:00Z'), null);
+  await restoreMemoryRecommendation(db, 'entry-1');
+  assert.deepEqual(await listSuppressedMemoryEntryIds(db), []);
+  assert.equal((await getRandomMemoryEntry(db, '2027-01-01T00:00:00Z')).id, 'entry-1');
+  assert.equal(await getRandomMemoryEntry(db, '2025-01-01T00:00:00Z'), null);
+  await suppressMemoryEntry(db, 'entry-1');
+  assert.deepEqual(await getEntry(db, 'entry-1'), before);
+  await deleteEntry(db, 'entry-1');
+  assert.deepEqual(await listMemoryAttributeIndex(db, 'location'), []);
+});
+
+test('saved drafts are opt-in, portable and never overwrite local edits', async (t) => {
+  const source = await setup();
+  const target = await setup();
+  t.after(() => { source.close(); target.close(); });
+  const draft = {
+    id: 'saved-draft', content: '未发布', tags: ['春天'], images: [], mood: '平静', weather: null,
+    locationName: '公园', latitude: 30, longitude: 110,
+    occurredAt: '2023-01-01T12:00:00.000Z', updatedAt: '2026-12-12T17:00:00.000Z',
+  };
+  await saveDraft(source, draft);
+  const normal = await createJournalExport(source);
+  assert.equal(normal.version, 16);
+  assert.ok(!JSON.stringify(normal).includes(draft.content));
+  const backup = parseJournalBackup(JSON.stringify(await createJournalExport(source, true)));
+  assert.equal(backup.version, 17);
+  assert.deepEqual(backup.drafts, await listDrafts(source));
+  assert.equal((await importJournalBackup(target, backup)).createdDrafts, 1);
+  assert.deepEqual(await listDrafts(target), backup.drafts);
+  await saveDraft(target, { ...draft, content: '本机修改' });
+  const again = await importJournalBackup(target, backup);
+  assert.equal(again.skippedDrafts, 1);
+  assert.equal(again.createdDrafts, 0);
+  assert.equal((await listDrafts(target))[0].content, '本机修改');
+  const badDrafts = [
+    [draft, draft], [{ ...draft, occurredAt: '错误日期' }],
+    [{ ...draft, images: [{ uri: 'file:///private.jpg', width: 1, height: 2 }] }],
+    [{ ...draft, images: [{ uri: 'media/drafts/0-0/primary.jpg/../x', width: 1, height: 2 }] }],
+  ];
+  for (const drafts of badDrafts) {
+    assert.throws(() => parseJournalBackup(JSON.stringify({ ...backup, drafts })), /invalid-backup/);
+  }
+  assert.throws(() => parseJournalBackup(JSON.stringify({ ...backup, version: 16 })), /invalid-backup/);
+  await assert.rejects(importJournalBackup(target, { ...backup, drafts: [{ ...backup.drafts[0], id: 'rollback' }],
+    entries: [{ ...backupFixture().entries[0], content: null }] }));
+  assert.equal((await listDrafts(target)).length, 1);
+});
+
+test('backup keeps trashed entry media but excludes separately removed follow-up images', async (t) => {
+  const db = await setup();
+  t.after(() => db.close());
+  await importJournalBackup(db, backupFixture());
+  await deleteEntry(db, 'entry-1');
+  assert.equal((await createJournalExport(db)).followUpImages.length, 1);
+  await restoreEntry(db, 'entry-1');
+  await deleteFollowUp(db, 'follow-up-1');
+  assert.equal((await createJournalExport(db)).followUpImages.length, 0);
+  await db.runAsync("UPDATE follow_ups SET deleted_at = '2026-08-01T00:00:00.000Z'");
+  await batchDeleteEntries(db, ['entry-1']);
+  assert.equal((await createJournalExport(db)).followUpImages.length, 0);
+  await restoreEntry(db, 'entry-1');
+  assert.ok((await db.getFirstAsync("SELECT deleted_at FROM follow_ups WHERE id = 'follow-up-1'")).deleted_at);
 });

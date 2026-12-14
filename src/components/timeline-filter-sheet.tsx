@@ -13,31 +13,34 @@ import {
   type EntryFilterOptions,
   type EntryListFilters,
 } from '@/database/journal-repository';
+import { timeOptions, mediaOptions } from '@/utils/entry-filter-labels';
 import { JOURNAL_MOODS, JOURNAL_WEATHERS } from '@/domain/journal-metadata';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { encodeEntryDateRange, formatEntryDateRange, localDateKey, parseEntryDateRange, parseLocalDateKey } from '@/utils/entry-time-range';
 
-type ActiveFilterKind = Exclude<EntryFilterKind, 'none'>;
+type ActiveFilterKind = Exclude<EntryFilterKind, 'none' | 'favorite' | 'followUp'>;
 type RangeEndpoint = 'start' | 'end';
 
 const EMPTY_FILTER_OPTIONS: EntryFilterOptions = { locations: [], tags: [], moods: [], weather: [] };
 const FILTER_KINDS: { kind: ActiveFilterKind; title: string }[] = [
   { kind: 'time', title: '时间' },
+  { kind: 'media', title: '内容' },
   { kind: 'location', title: '地点' },
   { kind: 'tag', title: '标签' },
   { kind: 'mood', title: '心情' },
   { kind: 'weather', title: '天气' },
 ];
-const FILTER_LABELS: Record<ActiveFilterKind, string> = { time: '时间', location: '地点', tag: '标签', mood: '心情', weather: '天气' };
+const FILTER_LABELS: Record<ActiveFilterKind, string> = { media: '内容', time: '时间', location: '地点', tag: '标签', mood: '心情', weather: '天气' };
 
 type TimelineFilterSheetProps = {
   filters: EntryListFilters;
+  query?: string;
   onClose: () => void;
   onApply: (filters: EntryListFilters) => void;
 };
 
-export function TimelineFilterSheet({ filters, onClose, onApply }: TimelineFilterSheetProps) {
+export function TimelineFilterSheet({ filters, query, onClose, onApply }: TimelineFilterSheetProps) {
   const db = useSQLiteContext();
   const { readingTheme } = useAppPreferences();
   const optionsRequestIdRef = useRef(0);
@@ -65,17 +68,18 @@ export function TimelineFilterSheet({ filters, onClose, onApply }: TimelineFilte
   useEffect(() => {
     let active = true;
     const timer = setTimeout(() => {
-      void countEntriesMatchingFilters(db, pendingFilters)
+      void countEntriesMatchingFilters(db, pendingFilters, query)
         .then((count) => { if (active) setPendingFilterCount(count); })
         .catch(() => { if (active) setPendingFilterCount('error'); });
     }, 120);
     return () => { active = false; clearTimeout(timer); };
-  }, [db, pendingFilters]);
+  }, [db, pendingFilters, query]);
 
   const availableMoods = useMemo(() => [...new Set<string>([...JOURNAL_MOODS, ...filterOptions.moods])], [filterOptions.moods]);
   const availableWeather = useMemo(() => [...new Set<string>([...JOURNAL_WEATHERS, ...filterOptions.weather])], [filterOptions.weather]);
   const valueOptions = filterKind === 'time'
-    ? [{ value: 'today', label: '今天' }, { value: '7days', label: '最近 7 天' }, { value: '30days', label: '最近 30 天' }, { value: 'year', label: '今年' }]
+    ? timeOptions
+    : filterKind === 'media' ? mediaOptions
     : filterKind === 'location' ? filterOptions.locations.map((value) => ({ value, label: `⌖ ${value}` }))
       : filterKind === 'tag' ? filterOptions.tags.map((value) => ({ value, label: `#${value}` }))
         : filterKind === 'mood' ? availableMoods.map((value) => ({ value, label: value }))
@@ -101,12 +105,12 @@ export function TimelineFilterSheet({ filters, onClose, onApply }: TimelineFilte
     setFilterSearch('');
   }
 
-  function setFilterValue(value: string) {
+  function setFilterValue(value: string, kind: keyof EntryListFilters = filterKind) {
     setPendingFilterCount(null);
     setPendingFilters((current) => {
       const next = { ...current };
-      if (current[filterKind] !== value) next[filterKind] = value;
-      else delete next[filterKind];
+      if (current[kind] !== value) next[kind] = value;
+      else delete next[kind];
       return next;
     });
   }
@@ -175,18 +179,29 @@ export function TimelineFilterSheet({ filters, onClose, onApply }: TimelineFilte
   return <>
     <BottomSheet visible={!customRangeVisible} onClose={close} backgroundColor={readingTheme.background}>
       <View style={[styles.header, { borderBottomColor: readingTheme.border }]}><Text style={[styles.title, { color: readingTheme.text }]}>筛选记录</Text><Pressable accessibilityLabel="关闭筛选" hitSlop={10} onPress={close}><Text style={[styles.close, { color: readingTheme.secondary }]}>×</Text></Pressable></View>
-      <View style={styles.body}><View style={[styles.kinds, { backgroundColor: readingTheme.surface }]}>
-        {FILTER_KINDS.map(({ kind, title }) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: kind === filterKind }} key={kind} onPress={() => chooseFilterKind(kind)} style={({ pressed }) => [styles.kind, kind === filterKind && { backgroundColor: readingTheme.background }, pressed && styles.pressed]}><Text numberOfLines={1} style={[styles.kindTitle, { color: kind === filterKind ? colors.primary : readingTheme.text }]}>{title}</Text>{pendingFilters[kind] ? <View style={styles.selectedDot} /> : null}</Pressable>)}
-      </View>
+      <View style={styles.body}><ScrollView keyboardShouldPersistTaps="handled" style={[styles.kinds, { backgroundColor: readingTheme.surface }]}>
+        {FILTER_KINDS.map(({ kind, title }) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: kind === filterKind }} key={kind} onPress={() => chooseFilterKind(kind)} style={({ pressed }) => [styles.kind, kind === filterKind && { backgroundColor: readingTheme.background }, pressed && styles.pressed]}><Text numberOfLines={1} style={[styles.kindTitle, { color: kind === filterKind ? readingTheme.accent : readingTheme.text }]}>{title}</Text>{(pendingFilters[kind] || (kind === 'media' && (pendingFilters.favorite || pendingFilters.followUp))) ? <View style={[styles.selectedDot, { backgroundColor: readingTheme.accent }]} /> : null}</Pressable>)}
+      </ScrollView>
       <View style={styles.values}>
         {searchableFilter ? <View style={[styles.searchBox, { backgroundColor: readingTheme.surface }]}><SymbolView name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }} size={15} tintColor={readingTheme.secondary} /><TextInput accessibilityLabel={`搜索${FILTER_LABELS[filterKind]}`} value={filterSearch} onChangeText={setFilterSearch} placeholder={`搜索${FILTER_LABELS[filterKind]}`} placeholderTextColor={readingTheme.secondary} style={[styles.searchInput, { color: readingTheme.text }]} /></View> : null}
-        <ScrollView keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'} keyboardShouldPersistTaps="handled" style={styles.valueScroll} showsVerticalScrollIndicator={valueOptions.length > 6} contentContainerStyle={styles.valueList}>
-          {visibleValueOptions.map((option) => <Pressable accessibilityRole="menuitem" key={option.value} onPress={() => setFilterValue(option.value)} style={styles.value}><Text numberOfLines={1} ellipsizeMode="tail" style={[styles.valueText, { color: readingTheme.text }, pendingFilters[filterKind] === option.value && styles.valueTextActive]}>{option.label}</Text>{pendingFilters[filterKind] === option.value ? <Text style={styles.valueCheck}>✓</Text> : null}</Pressable>)}
+        <ScrollView key={filterKind} keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'} keyboardShouldPersistTaps="handled" style={styles.valueScroll} showsVerticalScrollIndicator={valueOptions.length > 6} contentContainerStyle={styles.valueList}>
+          {filterKind === 'media' && <>
+            {([['favorite', 'yes', '已收藏'], ['followUp', 'yes', '有后续'], ['followUp', 'no', '无后续']] as const).map(([kind, value, title]) =>
+              <Pressable key={title} accessibilityRole="checkbox" accessibilityState={{ checked: pendingFilters[kind] === value }}
+                onPress={() => setFilterValue(value, kind)} style={[styles.value, { borderBottomColor: readingTheme.border }]}>
+                <Text style={[styles.valueText, { color: pendingFilters[kind] === value ? readingTheme.accent : readingTheme.text }]}>{title}</Text>
+                {pendingFilters[kind] === value && <Text style={{ color: readingTheme.accent }}>✓</Text>}
+              </Pressable>)}
+            <Text style={{ fontSize: 10, color: readingTheme.secondary, padding: spacing.sm }}>媒体包含正文和后续，任选一项</Text>
+          </>}
+          {visibleValueOptions.map((option) => <Pressable accessibilityRole="menuitem" key={option.value} onPress={() => setFilterValue(option.value)} style={styles.value}><Text numberOfLines={1} ellipsizeMode="tail" style={[styles.valueText, { color: readingTheme.text }, pendingFilters[filterKind] === option.value && [styles.valueTextActive, { color: readingTheme.accent }]]}>{option.label}</Text>{pendingFilters[filterKind] === option.value ? <Text style={[styles.valueCheck, { color: readingTheme.accent }]}>✓</Text> : null}</Pressable>)}
           {filterKind === 'time' ? <Pressable accessibilityRole="menuitem" accessibilityState={{ selected: Boolean(pendingCustomRange) }} onPress={openCustomRange} style={styles.value}><View style={styles.customRangeLabel}><Text style={[styles.customRangeText, { color: readingTheme.text }, Boolean(pendingCustomRange) && styles.valueTextActive]}>自定义时间范围</Text>{pendingCustomRange ? <Text numberOfLines={1} style={[styles.customRangeSummary, { color: readingTheme.secondary }]}>{formatEntryDateRange(pendingFilters.time)}</Text> : null}</View>{pendingCustomRange ? <Pressable accessibilityLabel="取消自定义时间范围" hitSlop={10} onPress={(event) => { event.stopPropagation(); clearCustomRange(); }} style={styles.customRangeClear}><Text style={styles.customRangeClearText}>×</Text></Pressable> : <Text style={[styles.customRangeArrow, { color: readingTheme.secondary }]}>›</Text>}</Pressable> : null}
           {!visibleValueOptions.length ? <Text style={[styles.empty, { color: readingTheme.secondary }]}>{filterSearch.trim() ? '没有找到相关内容' : '还没有可筛选的内容'}</Text> : null}
         </ScrollView>
       </View></View>
-      <View style={[styles.actions, { borderTopColor: readingTheme.border }]}><Pressable accessibilityRole="button" accessibilityHint="清空面板内尚未应用的全部筛选条件" onPress={resetFilters} style={[styles.reset, { borderColor: readingTheme.border }]}><Text style={[styles.resetText, { color: readingTheme.text }]}>重置</Text></Pressable><PrimaryButton accessibilityRole="button" onPress={applyFilters} style={styles.apply}><Text style={styles.applyText}>{pendingFilterCount === null ? '正在统计…' : pendingFilterCount === 'error' ? (pendingActiveFilterCount ? '查看筛选结果' : '查看全部记录') : pendingActiveFilterCount ? `查看 ${pendingFilterCount} 条记录` : '查看全部记录'}</Text></PrimaryButton></View>
+      <View style={[styles.actions, { borderTopColor: readingTheme.border }]}><Pressable accessibilityRole="button" accessibilityHint="清空面板内尚未应用的全部筛选条件" onPress={resetFilters} style={[styles.reset, { borderColor: readingTheme.border }]}><Text style={[styles.resetText, { color: readingTheme.text }]}>重置</Text></Pressable><PrimaryButton accessibilityRole="button" onPress={applyFilters} style={styles.apply}><Text style={styles.applyText}>{query !== undefined && !query && !pendingActiveFilterCount ? (Object.values(filters).some(Boolean) ? '清空筛选' : '完成')
+          : pendingFilterCount === null ? '正在统计…' : pendingFilterCount === 'error' ? '查看筛选结果'
+          : pendingActiveFilterCount || query ? '查看 ' + pendingFilterCount + ' 条记录' : '查看全部记录'}</Text></PrimaryButton></View>
     </BottomSheet>
     <BottomSheet visible={customRangeVisible} onClose={() => setCustomRangeVisible(false)} backgroundColor={readingTheme.background} contentHeight={350} scrollable>
       <View style={[styles.rangeHeader, { borderBottomColor: readingTheme.border }]}><Pressable hitSlop={12} onPress={() => setCustomRangeVisible(false)}><Text style={[styles.rangeHeaderAction, { color: readingTheme.secondary }]}>取消</Text></Pressable><Text style={[styles.rangeTitle, { color: readingTheme.text }]}>自定义时间范围</Text><Pressable hitSlop={12} onPress={confirmCustomRange}><Text style={styles.rangeHeaderAction}>确定</Text></Pressable></View>
@@ -210,7 +225,7 @@ function daysInMonth(year: number, month: number) {
 
 const styles = StyleSheet.create({
   header: { height: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth }, title: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, close: { fontSize: 25, lineHeight: 30, fontWeight: '300' },
-  body: { minHeight: 0, flex: 1, flexDirection: 'row' }, kinds: { width: 106, paddingTop: spacing.xs }, kind: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.lg }, kindTitle: { flexShrink: 1, fontSize: 11, fontWeight: '600' }, selectedDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.primary }, pressed: { opacity: 0.62 },
+  body: { minHeight: 0, flex: 1, flexDirection: 'row' }, kinds: { width: 96, flexGrow: 0, paddingTop: spacing.xs }, kind: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.lg }, kindTitle: { flexShrink: 1, fontSize: 11, fontWeight: '600' }, selectedDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.primary }, pressed: { opacity: 0.62 },
   values: { minWidth: 0, flex: 1, paddingTop: spacing.sm }, searchBox: { height: 38, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginHorizontal: spacing.sm, marginVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: radii.sm }, searchInput: { flex: 1, height: 38, paddingVertical: 0, fontSize: 12 }, valueScroll: { flex: 1 }, valueList: { paddingHorizontal: spacing.sm, paddingBottom: spacing.sm }, value: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, paddingHorizontal: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }, valueText: { flex: 1, fontSize: 11, lineHeight: 16 }, customRangeText: { fontSize: 11, lineHeight: 16 }, valueTextActive: { color: colors.primary, fontWeight: '700' }, valueCheck: { color: colors.primary, fontSize: 13, fontWeight: '700' }, empty: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xl, fontSize: 10, lineHeight: 16, textAlign: 'center' },
   customRangeLabel: { minWidth: 0, flex: 1, justifyContent: 'center', gap: 2 }, customRangeSummary: { fontSize: 9, lineHeight: 13 }, customRangeClear: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.primarySoft }, customRangeClearText: { color: colors.primary, fontSize: 18, lineHeight: 20 }, customRangeArrow: { fontSize: 20, lineHeight: 24 },
   actions: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingTop: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth }, reset: { width: 86, height: 42, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.pill }, resetText: { fontSize: 11, fontWeight: '700' }, apply: { flex: 1, height: 42 }, applyText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },

@@ -1,6 +1,8 @@
+import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
+import { useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -102,11 +104,7 @@ export default function MetadataScreen() {
   }
 
   return <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <View style={[styles.header, { borderBottomColor: readingTheme.border }]}>
-      <Pressable hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable>
-      <Text style={[styles.title, { color: readingTheme.text }]}>标签与地点</Text>
-      <View style={styles.headerSpace} />
-    </View>
+    <PageHeader title="标签与地点" />
     <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
       <MetadataSection
         title="标签"
@@ -119,14 +117,14 @@ export default function MetadataScreen() {
         onTogglePinned={(item) => void togglePinned('tag', item)}
         onDelete={(item) => setDeleting({ kind: 'tag', item })}
       />
-      <View style={styles.duplicateCheckRow}><View><Text style={[styles.sectionTitle, { color: readingTheme.text }]}>重复地点检查</Text><Text style={[styles.sectionCount, { color: readingTheme.secondary }]}>{duplicatesChecked ? duplicates.length ? `发现 ${duplicates.length} 组` : '没有发现疑似重复地点' : '需要时再进行本地检测'}</Text></View><CompactPillButton disabled={checkingDuplicates} onPress={() => void checkDuplicates()} style={[styles.addButton, { backgroundColor: readingTheme.surface }]}>{checkingDuplicates ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={styles.addText}>{duplicatesChecked ? '重新检查' : '开始检查'}</Text>}</CompactPillButton></View>
+      <View style={styles.duplicateCheckRow}><View><Text style={[styles.sectionTitle, { color: readingTheme.text }]}>重复地点检查</Text><Text style={[styles.sectionCount, { color: readingTheme.secondary }]}>{duplicatesChecked ? duplicates.length ? `发现 ${duplicates.length} 组` : '没有发现疑似重复地点' : '需要时再进行本地检测'}</Text></View><CompactPillButton disabled={checkingDuplicates} onPress={() => void checkDuplicates()} style={[styles.addButton, { backgroundColor: readingTheme.surface }]}>{checkingDuplicates ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={[styles.addText, { color: readingTheme.accent }]}>{duplicatesChecked ? '重新检查' : '开始检查'}</Text>}</CompactPillButton></View>
       {duplicates.length ? <View style={styles.duplicateSection}>
         <View style={styles.duplicateHeading}><Text style={[styles.sectionTitle, { color: readingTheme.text }]}>疑似重复地点</Text><Text style={[styles.sectionCount, { color: readingTheme.secondary }]}>本地检测 · {duplicates.length} 组</Text></View>
         <Text style={[styles.duplicateHint, { color: readingTheme.secondary }]}>只有确认后才会合并。坐标和记录正文不会删除。</Text>
         {duplicates.map((suggestion) => <View key={`${suggestion.first.name}|${suggestion.second.name}`} style={[styles.duplicateCard, { backgroundColor: readingTheme.surface }]}>
-          <View style={styles.duplicateNames}><Text numberOfLines={1} style={[styles.duplicateName, { color: readingTheme.text }]}>{suggestion.first.name} · {suggestion.first.count} 条</Text><Text style={styles.duplicateSwap}>⇄</Text><Text numberOfLines={1} style={[styles.duplicateName, { color: readingTheme.text }]}>{suggestion.second.name} · {suggestion.second.count} 条</Text></View>
+          <View style={styles.duplicateNames}><Text numberOfLines={1} style={[styles.duplicateName, { color: readingTheme.text }]}>{suggestion.first.name} · {suggestion.first.count} 条</Text><Text style={[styles.duplicateSwap, { color: readingTheme.accent }]}>⇄</Text><Text numberOfLines={1} style={[styles.duplicateName, { color: readingTheme.text }]}>{suggestion.second.name} · {suggestion.second.count} 条</Text></View>
           <Text style={[styles.duplicateReason, { color: readingTheme.secondary }]}>{suggestion.reason} · 相距约 {suggestion.distanceMeters < 1000 ? `${suggestion.distanceMeters} 米` : `${(suggestion.distanceMeters / 1000).toFixed(1)} 公里`}</Text>
-          <View style={styles.duplicateActions}><Pressable onPress={() => setMerging({ suggestion, keep: suggestion.first.name })}><Text style={styles.mergeAction}>保留“{suggestion.first.name}”</Text></Pressable><Pressable onPress={() => setMerging({ suggestion, keep: suggestion.second.name })}><Text style={styles.mergeAction}>保留“{suggestion.second.name}”</Text></Pressable></View>
+          <View style={styles.duplicateActions}><Pressable onPress={() => setMerging({ suggestion, keep: suggestion.first.name })}><Text style={[styles.mergeAction, { color: readingTheme.accent }]}>保留“{suggestion.first.name}”</Text></Pressable><Pressable onPress={() => setMerging({ suggestion, keep: suggestion.second.name })}><Text style={[styles.mergeAction, { color: readingTheme.accent }]}>保留“{suggestion.second.name}”</Text></Pressable></View>
         </View>)}
       </View> : null}
       <MetadataSection
@@ -187,7 +185,7 @@ function MetadataSection({ title, emptyText, items, prefix, maxPinned, onAdd, on
   return <View>
     <View style={styles.sectionHeading}>
       <View><Text style={[styles.sectionTitle, { color: readingTheme.text }]}>{title}</Text><Text style={[styles.sectionCount, { color: readingTheme.secondary }]}>最多置顶 {maxPinned} 个 · 共 {items.length} 个</Text></View>
-      <CompactPillButton onPress={onAdd} style={[styles.addButton, { backgroundColor: readingTheme.surface }]}><Text style={styles.addText}>＋ 新增</Text></CompactPillButton>
+      <CompactPillButton onPress={onAdd} style={[styles.addButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.addText, { color: readingTheme.accent }]}>＋ 新增</Text></CompactPillButton>
     </View>
     <View style={[styles.card, { backgroundColor: readingTheme.surface }]}>
       {items.length ? items.map((item) => <View key={item.value} style={[styles.itemRow, { borderBottomColor: readingTheme.border }]}>
@@ -205,8 +203,7 @@ function MetadataSection({ title, emptyText, items, prefix, maxPinned, onAdd, on
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth },
-  back: { color: colors.primary, fontSize: 13 }, title: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, headerSpace: { width: 42 },
+
   scroll: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.md, marginBottom: spacing.sm },
   sectionTitle: { fontFamily: fonts.serif, fontSize: 15, fontWeight: '600' }, sectionCount: { marginTop: 2, fontSize: 11 },

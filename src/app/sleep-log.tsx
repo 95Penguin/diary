@@ -1,5 +1,7 @@
+import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
@@ -189,31 +191,27 @@ export default function SleepLogScreen() {
   }
 
   return <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <View style={[styles.header, { borderBottomColor: readingTheme.border }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel="返回" hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable>
-      <Text style={[styles.headerTitle, { color: readingTheme.text }]}>睡眠记录</Text>
-      <View style={styles.headerRight} />
-    </View>
+    <PageHeader title="睡眠记录" />
     <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
       <Pressable accessibilityRole="button" accessibilityLabel={tonight ? `更新入睡时间，当前记录 ${timeLabel(tonight.occurredAt)}` : '记录现在的入睡时间'} onPress={() => void recordNow()} style={({ pressed }) => [styles.circle, { backgroundColor: readingTheme.surface, borderColor: `${readingTheme.secondary}70` }, pressed && styles.circlePressed]}>
         <View style={[styles.moonMark, { backgroundColor: readingTheme.background }]}>
-          {saving ? <ActivityIndicator color={colors.primary} size="small" /> : <SymbolView name={{ ios: 'moon.stars.fill', android: 'bedtime', web: 'bedtime' }} size={29} tintColor={colors.primary} />}
+          {saving ? <ActivityIndicator color={readingTheme.accent} size="small" /> : <SymbolView name={{ ios: 'moon.stars.fill', android: 'bedtime', web: 'bedtime' }} size={29} tintColor={readingTheme.accent} />}
         </View>
         <Text style={[styles.circleTime, { color: readingTheme.text }]}>{saving ? '正在记录' : tonight ? timeLabel(tonight.occurredAt) : '记录入睡'}</Text>
       </Pressable>
-      {undoRecord ? <View style={[styles.undoBar, { backgroundColor: readingTheme.surface, borderColor: readingTheme.border }]}><Text style={[styles.undoText, { color: readingTheme.text }]}>{`已记录 ${timeLabel(undoRecord.saved.occurredAt)}`}</Text><Pressable accessibilityRole="button" accessibilityLabel="撤销刚才的睡眠记录" onPress={() => void undoLastRecord()} style={styles.undoButton}><Text style={styles.undoButtonText}>撤销</Text></Pressable></View> : null}
+      {undoRecord ? <View style={[styles.undoBar, { backgroundColor: readingTheme.surface, borderColor: readingTheme.border }]}><Text style={[styles.undoText, { color: readingTheme.text }]}>{`已记录 ${timeLabel(undoRecord.saved.occurredAt)}`}</Text><Pressable accessibilityRole="button" accessibilityLabel="撤销刚才的睡眠记录" onPress={() => void undoLastRecord()} style={styles.undoButton}><Text style={[styles.undoButtonText, { color: readingTheme.accent }]}>撤销</Text></Pressable></View> : null}
       <View style={styles.sectionHeader}>
         <Text style={[styles.sectionTitle, { color: readingTheme.text }]}>最近记录</Text>
         <View style={styles.sectionActions}>
-          <Pressable accessibilityRole="button" accessibilityLabel="查看睡眠统计" onPress={() => router.push('/sleep-log/stats' as Href)} style={styles.statsLink}><SymbolView name={{ ios: 'chart.line.uptrend.xyaxis', android: 'show_chart', web: 'show_chart' }} size={14} tintColor={colors.primary} /><Text style={styles.actionText}>统计</Text></Pressable>
-          <Pressable accessibilityRole="button" onPress={() => router.push('/sleep-log/history' as Href)} style={styles.historyLink}><Text style={styles.actionText}>查看全部</Text><Text style={styles.chevron}>›</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="查看睡眠统计" onPress={() => router.push('/sleep-log/stats' as Href)} style={styles.statsLink}><SymbolView name={{ ios: 'chart.line.uptrend.xyaxis', android: 'show_chart', web: 'show_chart' }} size={14} tintColor={readingTheme.accent} /><Text style={[styles.actionText, { color: readingTheme.accent }]}>统计</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={() => router.push('/sleep-log/history' as Href)} style={styles.historyLink}><Text style={[styles.actionText, { color: readingTheme.accent }]}>查看全部</Text><Text style={[styles.chevron, { color: readingTheme.accent }]}>›</Text></Pressable>
         </View>
       </View>
       {hintVisible ? <Text accessibilityLiveRegion="polite" style={[styles.inlineHint, { color: readingTheme.secondary }]}>长按记录可编辑或删除</Text> : null}
-      {saveNotice ? <Text accessibilityLiveRegion="polite" style={[styles.inlineHint, { color: colors.primary }]}>{saveNotice}</Text> : null}
-      {loading ? <ActivityIndicator color={colors.primary} style={styles.loader} /> : records.length ? <View style={[styles.list, { backgroundColor: readingTheme.surface }]}>
+      {saveNotice ? <Text accessibilityLiveRegion="polite" style={[styles.inlineHint, { color: readingTheme.accent }]}>{saveNotice}</Text> : null}
+      {loading ? <ActivityIndicator color={readingTheme.accent} style={styles.loader} /> : records.length ? <View style={[styles.list, { backgroundColor: readingTheme.surface }]}>
         {records.slice(0, 5).map((record, index) => <Pressable key={record.id} accessibilityRole="button" accessibilityLabel={`${nightLabel(record.nightDate)} ${timeLabel(record.occurredAt)}，长按编辑或删除`} onLongPress={() => void manageRecord(record)} delayLongPress={350} style={({ pressed }) => [styles.row, index > 0 && { borderTopColor: readingTheme.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && styles.pressed]}>
-          <View style={[styles.rowIcon, { backgroundColor: readingTheme.background }]}><SymbolView name={{ ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }} size={15} tintColor={colors.primary} /></View>
+          <View style={[styles.rowIcon, { backgroundColor: readingTheme.background }]}><SymbolView name={{ ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }} size={15} tintColor={readingTheme.accent} /></View>
           <View style={styles.rowText}><Text style={[styles.rowDate, { color: readingTheme.text }]}>{dateLabel(record.nightDate)}</Text></View>
           <Text style={[styles.rowTime, { color: readingTheme.text }]}>{timeLabel(record.occurredAt)}</Text>
         </Pressable>)}
@@ -238,7 +236,7 @@ export default function SleepLogScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 }, header: { height: 52, paddingHorizontal: spacing.xl, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: StyleSheet.hairlineWidth }, back: { color: colors.primary, fontSize: 13 }, headerTitle: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, headerRight: { width: 42 },
+  safe: { flex: 1 },
   content: { alignItems: 'center', paddingHorizontal: spacing.xl, paddingTop: spacing.md, paddingBottom: 28 }, circle: { width: 170, height: 170, marginTop: spacing.md, borderRadius: 85, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md, shadowColor: colors.text, shadowOpacity: 0.06, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 2 }, moonMark: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' }, circlePressed: { transform: [{ scale: 0.98 }], opacity: 0.88 }, pressed: { opacity: 0.82, transform: [{ scale: 0.975 }] }, circleTime: { fontFamily: fonts.serif, fontSize: 23, fontWeight: '600', fontVariant: ['tabular-nums'] },
   undoBar: { width: '100%', minHeight: 40, marginTop: spacing.sm, paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, undoText: { fontSize: 11 }, undoButton: { minHeight: 40, paddingHorizontal: spacing.sm, justifyContent: 'center' }, undoButtonText: { color: colors.primary, fontSize: 11, fontWeight: '700' },
   inlineHint: { width: '100%', marginBottom: spacing.xs, fontSize: 11, textAlign: 'center' },

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import { MapType, MapView, reGeocode, searchPOI, type MapViewRef, type POI } from 'expo-gaode-map';
 
 import { useAppPreferences } from '@/preferences/app-preferences';

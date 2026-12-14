@@ -26,7 +26,7 @@ const groups: { title: string; items: DrawerItem[] }[] = [
     ],
   },
   {
-    title: '时光工具',
+    title: '时光',
     items: [
       { label: '时光总结', route: '/summaries' as Href, icon: { ios: 'chart.bar.xaxis', android: 'bar_chart', web: 'bar_chart' } },
       { label: '时间胶囊', route: '/time-capsules' as Href, icon: { ios: 'hourglass', android: 'hourglass_empty', web: 'hourglass_empty' } },
@@ -35,7 +35,7 @@ const groups: { title: string; items: DrawerItem[] }[] = [
     ],
   },
   {
-    title: '内容',
+    title: '整理',
     items: [
       { label: '媒体浏览', route: '/media-library' as Href, icon: { ios: 'photo.on.rectangle', android: 'perm_media', web: 'perm_media' } },
       { label: '内容管理', route: '/content-management' as Href, icon: { ios: 'folder', android: 'folder', web: 'folder' } },
@@ -118,7 +118,7 @@ export function FunctionDrawer({ visible, draftCount, onClose, onNavigate }: { v
               onPress={() => close(item.route)}
               style={({ pressed }) => [styles.item, pressed && { backgroundColor: readingTheme.surface }]}
             >
-              <SymbolView name={item.icon} size={18} tintColor={colors.primary} />
+              <SymbolView name={item.icon} size={18} tintColor={readingTheme.accent} />
               <Text style={[styles.itemText, { color: readingTheme.text }]}>{item.label}</Text>
               {item.label === '草稿箱' && draftCount > 0 ? <Text style={[styles.itemCount, { color: readingTheme.secondary }]}>{draftCount}</Text> : null}
             </Pressable>)}
@@ -127,7 +127,7 @@ export function FunctionDrawer({ visible, draftCount, onClose, onNavigate }: { v
 
         <View style={[styles.footer, { borderTopColor: readingTheme.border }]}>
           <Pressable accessibilityRole="button" onPress={() => close('/settings' as Href)} style={({ pressed }) => [styles.item, pressed && { backgroundColor: readingTheme.surface }]}>
-            <SymbolView name={{ ios: 'gearshape', android: 'settings', web: 'settings' }} size={18} tintColor={colors.primary} />
+            <SymbolView name={{ ios: 'gearshape', android: 'settings', web: 'settings' }} size={18} tintColor={readingTheme.accent} />
             <Text style={[styles.itemText, { color: readingTheme.text }]}>我的</Text>
           </Pressable>
         </View>

@@ -1,14 +1,22 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { strToU8, zipSync, type Zippable } from 'fflate';
-import { listContents, NO_COMPRESSION, unzip, zip, type ZipEntry } from 'react-native-zip-archive';
+import { EncryptionMethods, listContents, NO_COMPRESSION, unzip, unzipWithPassword, zip, zipWithPassword, type ZipEntry } from 'react-native-zip-archive';
 
 import type { JournalBackup } from '@/domain/journal';
+import { draftMediaCount, draftMediaPaths, mapDraftMedia } from './backup-drafts';
 import { readBackupArchive } from '@/utils/backup-archive-validation';
+import { expiredSnapshots, snapshotKind } from './snapshot-retention';
 import { parseJournalBackup } from '@/utils/backup-import';
 import { deleteJournalImage, persistJournalImage, persistJournalImageBytes } from '@/utils/image-storage';
 
 export type ZipBackupProgress = (completed: number, total: number) => void;
 type BackupMedia = JournalBackup['images'][number] | NonNullable<JournalBackup['followUpImages']>[number] | NonNullable<JournalBackup['timeCapsuleImages']>[number];
+
+// The native ZIP module expects a filesystem path. Expo encodes spaces and
+// non-ASCII characters in file URIs, including Chinese recovery snapshot names.
+function zipPath(uri: string) {
+  return uri.startsWith('file://') ? decodeURIComponent(uri.slice(7)) : uri;
+}
 
 function extensionFor(uri: string | null | undefined, fallback: string) {
   return uri?.match(/\.[a-zA-Z0-9]+(?=$|[?#])/)?.[0] ?? fallback;
@@ -39,12 +47,13 @@ async function appendFile(files: Zippable, sourceUri: string | null | undefined,
 export async function createZipBackup(backup: JournalBackup, onProgress?: ZipBackupProgress) {
   const files: Zippable = {};
   const hasAvatar = Boolean(backup.appPreferences?.avatarLocalUri);
-  const total = backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
+  const total = draftMediaCount(backup) + backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
   let completed = 0;
   let missingMedia = 0;
 
   async function archiveItem<T extends BackupMedia>(item: T, group: string): Promise<T> {
     const clean = withoutEmbeddedData(item);
+    if (!safeArchivePath(item.id) || item.id.includes('/')) throw new Error('invalid-media-id');
     const base = `media/${group}/${item.id}`;
     const primaryPath = `${base}/primary${extensionFor(item.localUri, item.mediaType === 'video' ? '.mp4' : '.jpg')}`;
     const pairedPath = item.pairedVideoLocalUri ? `${base}/paired${extensionFor(item.pairedVideoLocalUri, '.mov')}` : null;
@@ -71,6 +80,7 @@ export async function createZipBackup(backup: JournalBackup, onProgress?: ZipBac
   for (const item of backup.followUpImages ?? []) followUpImages.push(await archiveItem(item, 'follow-ups'));
   const timeCapsuleImages = [] as NonNullable<JournalBackup['timeCapsuleImages']>;
   for (const item of backup.timeCapsuleImages ?? []) timeCapsuleImages.push(await archiveItem(item, 'time-capsules'));
+  const drafts = await mapDraftMedia(backup.drafts, 'pack', (item) => archiveItem(item, 'drafts'));
   let appPreferences = backup.appPreferences;
   if (appPreferences?.avatarLocalUri) {
     const avatarPath = `profile/avatar${extensionFor(appPreferences.avatarLocalUri, '.jpg')}`;
@@ -85,21 +95,23 @@ export async function createZipBackup(backup: JournalBackup, onProgress?: ZipBac
       avatarMimeType: undefined,
     };
   }
-  const manifest: JournalBackup = { ...backup, images, followUpImages, timeCapsuleImages, appPreferences };
+  const manifest: JournalBackup = { ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences };
   files['backup.json'] = [strToU8(JSON.stringify(manifest)), { level: 6 }];
   return { bytes: zipSync(files), missingMedia };
 }
 
-export async function createZipBackupFile(backup: JournalBackup, onProgress?: ZipBackupProgress) {
+export async function createZipBackupFile(backup: JournalBackup, onProgress?: ZipBackupProgress, password?: string) {
+  if (password !== undefined && !password) throw new Error('backup-password-unavailable');
   const directory = new Directory(Paths.cache, `backup-create-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   const destination = new File(Paths.cache, `shishi-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.zip`);
   directory.create({ idempotent: true, intermediates: true });
   const hasAvatar = Boolean(backup.appPreferences?.avatarLocalUri);
-  const total = backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
+  const total = draftMediaCount(backup) + backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
   let completed = 0;
   let missingMedia = 0;
   async function archiveItem<T extends BackupMedia>(item: T, group: string): Promise<T> {
     const clean = withoutEmbeddedData(item);
+    if (!safeArchivePath(item.id) || item.id.includes('/')) throw new Error('invalid-media-id');
     const base = `media/${group}/${item.id}`;
     const primaryPath = `${base}/primary${extensionFor(item.localUri, item.mediaType === 'video' ? '.mp4' : '.jpg')}`;
     const pairedPath = item.pairedVideoLocalUri ? `${base}/paired${extensionFor(item.pairedVideoLocalUri, '.mov')}` : null;
@@ -108,11 +120,13 @@ export async function createZipBackupFile(backup: JournalBackup, onProgress?: Zi
       if (!sourceUri || !path) return false;
       try {
         const source = new File(sourceUri);
-        if (!source.exists) return false;
+        if (!source.exists || !source.size) return false;
         const target = new File(directory, path);
         target.parentDirectory.create({ idempotent: true, intermediates: true });
         await source.copy(target);
-        return true;
+        if (target.exists && target.size === source.size) return true;
+        if (target.exists) target.delete();
+        return false;
       } catch { return false; }
     };
     const hasPrimary = await copy(item.localUri, primaryPath);
@@ -132,6 +146,7 @@ export async function createZipBackupFile(backup: JournalBackup, onProgress?: Zi
     for (const item of backup.followUpImages ?? []) followUpImages.push(await archiveItem(item, 'follow-ups'));
     const timeCapsuleImages = [] as NonNullable<JournalBackup['timeCapsuleImages']>;
     for (const item of backup.timeCapsuleImages ?? []) timeCapsuleImages.push(await archiveItem(item, 'time-capsules'));
+    const drafts = await mapDraftMedia(backup.drafts, 'pack', (item) => archiveItem(item, 'drafts'));
     let appPreferences = backup.appPreferences;
     if (appPreferences?.avatarLocalUri) {
       const avatarPath = `profile/avatar${extensionFor(appPreferences.avatarLocalUri, '.jpg')}`;
@@ -139,10 +154,10 @@ export async function createZipBackupFile(backup: JournalBackup, onProgress?: Zi
       const target = new File(directory, avatarPath);
       let copied = false;
       try {
-        if (source.exists) {
+        if (source.exists && source.size) {
           target.parentDirectory.create({ idempotent: true, intermediates: true });
           await source.copy(target);
-          copied = true;
+          copied = target.exists && target.size === source.size;
         }
       } catch { /* A missing avatar should not prevent the journal backup. */ }
       if (!copied) missingMedia += 1;
@@ -152,9 +167,13 @@ export async function createZipBackupFile(backup: JournalBackup, onProgress?: Zi
     }
     const manifest = new File(directory, 'backup.json');
     manifest.create({ intermediates: true });
-    manifest.write(JSON.stringify({ ...backup, images, followUpImages, timeCapsuleImages, appPreferences }));
+    manifest.write(JSON.stringify({ ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences }));
     if (destination.exists) destination.delete();
-    await zip(directory.uri, destination.uri, NO_COMPRESSION);
+    if (password) {
+      await zipWithPassword(zipPath(directory.uri), zipPath(destination.uri), password, EncryptionMethods.AES_256, NO_COMPRESSION);
+    } else {
+      await zip(zipPath(directory.uri), zipPath(destination.uri), NO_COMPRESSION);
+    }
     if (!destination.exists || !destination.size) throw new Error('backup-creation-failed');
     return { uri: destination.uri, size: destination.size, missingMedia };
   } catch (error) {
@@ -182,11 +201,12 @@ function safeArchivePath(path: string) {
     && !path.startsWith('/')
     && !path.startsWith('\\')
     && !path.includes('\\')
-    && !path.split('/').includes('..');
+    && !/[:%\0]/.test(path)
+    && !path.split('/').some((part) => part === '..' || part === '.');
 }
 
 function referencedArchivePaths(backup: JournalBackup) {
-  const paths: string[] = [];
+  const paths = draftMediaPaths(backup);
   const addItem = (item: BackupMedia) => {
     for (const path of [item.localUri, item.pairedVideoLocalUri, item.thumbnailLocalUri]) if (path) paths.push(path);
   };
@@ -197,52 +217,74 @@ function referencedArchivePaths(backup: JournalBackup) {
   return paths;
 }
 
-function validateNativeArchive(backup: JournalBackup, entries: ZipEntry[]) {
+function validateDirectory(entries: ZipEntry[], password?: string) {
   const archivePaths = new Set<string>();
+  const files = new Map<string, number>();
+  const manifest = entries.find((entry) => entry.path === 'backup.json' && !entry.isDirectory);
+  if (!manifest?.size || manifest.size > 32 * 1024 * 1024) throw new Error('invalid-backup');
   let expandedSize = 0;
   let compressedSize = 0;
   for (const entry of entries) {
-    if (!safeArchivePath(entry.path) || entry.isEncrypted || archivePaths.has(entry.path)) throw new Error('invalid-backup');
+    if (!safeArchivePath(entry.path) || archivePaths.has(entry.path)) throw new Error('invalid-backup');
     archivePaths.add(entry.path);
-    if (!entry.isDirectory) {
-      if (entry.size < 0 || entry.compressedSize < 0) throw new Error('invalid-backup');
-      expandedSize += entry.size;
-      compressedSize += entry.compressedSize;
-    }
+    if (entry.isDirectory) continue;
+    if (entry.isEncrypted !== manifest.isEncrypted || !Number.isSafeInteger(entry.size) || !Number.isSafeInteger(entry.compressedSize)
+      || entry.size < 0 || entry.compressedSize < 0) throw new Error('invalid-backup');
+    expandedSize += entry.size;
+    compressedSize += entry.compressedSize;
+    files.set(entry.path, entry.size);
   }
   if (expandedSize > compressedSize * 200 + 64 * 1024 * 1024) throw new Error('invalid-backup');
-  const files = new Map(entries.filter((entry) => !entry.isDirectory).map((entry) => [entry.path, entry.size]));
-  for (const path of referencedArchivePaths(backup)) {
-    if (!safeArchivePath(path) || !files.get(path)) throw new Error('missing-backup-media');
+  if (manifest.isEncrypted && !password) throw new Error('backup-password-required');
+  if (!manifest.isEncrypted && password !== undefined) throw new Error('backup-encryption-failed');
+  return files;
+}
+
+async function extract(uri: string, directory: Directory, password?: string, entries?: string[]) {
+  if (password) {
+    try { await unzipWithPassword(zipPath(uri), zipPath(directory.uri), password, entries); }
+    catch { throw new Error('backup-password-or-damage'); }
+  } else {
+    await unzip(zipPath(uri), zipPath(directory.uri), { entries });
   }
 }
 
-async function readManifestFromArchive(uri: string) {
-  const entries = await listContents(uri);
-  const manifestEntry = entries.find((entry) => entry.path === 'backup.json' && !entry.isDirectory);
-  if (!manifestEntry?.size || manifestEntry.size > 32 * 1024 * 1024) throw new Error('invalid-backup');
+async function readManifestFromArchive(uri: string, password?: string, deep = false) {
+  const files = validateDirectory(await listContents(zipPath(uri)), password);
   const directory = temporaryRestoreDirectory();
   directory.create({ idempotent: true, intermediates: true });
   try {
-    await unzip(uri, directory.uri, { entries: ['backup.json'] });
+    await extract(uri, directory, password, ['backup.json']);
     const manifest = new File(directory, 'backup.json');
-    if (!manifest.exists) throw new Error('invalid-backup');
+    if (!manifest.exists || manifest.size !== files.get('backup.json')) throw new Error('invalid-backup');
     const backup = parseJournalBackup(await manifest.text());
-    validateNativeArchive(backup, entries);
-    return backup;
-  } catch (error) {
-    if (error instanceof Error && ['invalid-backup', 'unsupported-backup', 'missing-backup-media'].includes(error.message)) throw error;
-    throw new Error('invalid-backup');
+    if (deep && [backup.images, backup.followUpImages, backup.timeCapsuleImages].some(
+      (group) => group?.some((image) => !image.localUri),
+    )) throw new Error('missing-backup-media');
+    const paths = referencedArchivePaths(backup);
+    for (const path of paths) {
+      if (!safeArchivePath(path) || !files.get(path)) throw new Error('missing-backup-media');
+    }
+    // Manual checks read the contents too. A valid central directory alone does
+    // not tell us if a photo or video can actually be extracted.
+    if (deep && paths.length) {
+      await extract(uri, directory, password, paths);
+      for (const path of paths) {
+        const media = new File(directory, path);
+        if (!media.exists || media.size !== files.get(path)) throw new Error('missing-backup-media');
+      }
+    }
+    return { backup, files };
   } finally {
     if (directory.exists) directory.delete();
   }
 }
 
-export async function inspectZipBackupFile(uri: string) {
-  return readManifestFromArchive(uri);
+export async function inspectZipBackupFile(uri: string, password?: string, deep = false) {
+  return (await readManifestFromArchive(uri, password, deep)).backup;
 }
 
-export async function storeRecoverySnapshotFile(sourceUri: string, maxSnapshots = 3) {
+export async function storeRecoverySnapshotFile(sourceUri: string, maxSnapshots = 3, restoringUri: string | null = null, password?: string) {
   const source = new File(sourceUri);
   if (!source.exists || !source.size) throw new Error('recovery-snapshot-missing');
   const directory = new Directory(Paths.document, 'recovery-snapshots');
@@ -252,40 +294,47 @@ export async function storeRecoverySnapshotFile(sourceUri: string, maxSnapshots 
   try {
     await source.copy(destination);
     if (!destination.exists || destination.size !== source.size) throw new Error('recovery-snapshot-verification-failed');
-    await inspectZipBackupFile(destination.uri);
-    const snapshots = directory.list()
-      .filter((item): item is File => item instanceof File && item.name.startsWith('拾时恢复前快照-') && item.name.endsWith('.zip'))
-      .sort((left, right) => right.name.localeCompare(left.name));
-    snapshots.slice(maxSnapshots).forEach((item) => item.delete());
-    return { uri: destination.uri, size: destination.size, retained: Math.min(snapshots.length, maxSnapshots) };
+    await inspectZipBackupFile(destination.uri, password);
+    let retained = 1;
+    try {
+      const snapshots = directory.list().filter((item): item is File => item instanceof File && snapshotKind(item.name) === 'zip');
+      retained = snapshots.length;
+      for (const item of expiredSnapshots(snapshots, destination.uri, restoringUri, maxSnapshots)) {
+        item.delete();
+        retained--;
+      }
+    } catch { /* A cleanup failure must not delete the newly verified snapshot. */ }
+    return { uri: destination.uri, size: destination.size, retained };
   } catch (error) {
     if (destination.exists) destination.delete();
     throw error;
   }
 }
 
-export async function materializeZipBackupFile(uri: string, onProgress?: ZipBackupProgress) {
-  const backup = await readManifestFromArchive(uri);
+export async function materializeZipBackupFile(uri: string, onProgress?: ZipBackupProgress, password?: string) {
+  const { backup, files } = await readManifestFromArchive(uri, password);
   const directory = temporaryRestoreDirectory();
   const createdUris: string[] = [];
   directory.create({ idempotent: true, intermediates: true });
   const hasAvatar = Boolean(backup.appPreferences?.avatarLocalUri);
-  const total = backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
+  const total = draftMediaCount(backup) + backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
   let completed = 0;
   try {
-    await unzip(uri, directory.uri);
+    const paths = referencedArchivePaths(backup);
+    if (paths.length) await extract(uri, directory, password, paths);
+    async function persistExtracted(path: string) {
+      const source = new File(directory, path);
+      const size = files.get(path);
+      if (!size || !source.exists || source.size !== size) throw new Error('missing-backup-media');
+      const restored = await persistJournalImage(source.uri, path);
+      createdUris.push(restored);
+      if (new File(restored).size !== size) throw new Error('restore-copy-failed');
+      return restored;
+    }
     async function restoreItem<T extends BackupMedia>(item: T): Promise<T> {
-      const copy = async (path: string | null | undefined) => {
-        if (!path || !safeArchivePath(path)) return null;
-        const source = new File(directory, path);
-        if (!source.exists || !source.size) throw new Error('missing-backup-media');
-        const restored = await persistJournalImage(source.uri, path);
-        createdUris.push(restored);
-        return restored;
-      };
-      const localUri = await copy(item.localUri);
-      const pairedVideoLocalUri = await copy(item.pairedVideoLocalUri);
-      const thumbnailLocalUri = await copy(item.thumbnailLocalUri);
+      const localUri = item.localUri ? await persistExtracted(item.localUri) : '';
+      const pairedVideoLocalUri = item.pairedVideoLocalUri ? await persistExtracted(item.pairedVideoLocalUri) : null;
+      const thumbnailLocalUri = item.thumbnailLocalUri ? await persistExtracted(item.thumbnailLocalUri) : null;
       completed += 1;
       onProgress?.(completed, total);
       return { ...item, localUri: localUri ?? '', pairedVideoLocalUri, thumbnailLocalUri };
@@ -296,17 +345,15 @@ export async function materializeZipBackupFile(uri: string, onProgress?: ZipBack
     for (const item of backup.followUpImages ?? []) followUpImages.push(await restoreItem(item));
     const timeCapsuleImages = [] as NonNullable<JournalBackup['timeCapsuleImages']>;
     for (const item of backup.timeCapsuleImages ?? []) timeCapsuleImages.push(await restoreItem(item));
+    const drafts = await mapDraftMedia(backup.drafts, 'restore', restoreItem);
     let appPreferences = backup.appPreferences;
     if (appPreferences?.avatarLocalUri) {
-      const source = new File(directory, appPreferences.avatarLocalUri);
-      if (!source.exists || !source.size) throw new Error('missing-backup-media');
-      const avatarLocalUri = await persistJournalImage(source.uri, appPreferences.avatarLocalUri);
-      createdUris.push(avatarLocalUri);
+      const avatarLocalUri = await persistExtracted(appPreferences.avatarLocalUri);
       completed += 1;
       onProgress?.(completed, total);
       appPreferences = { ...appPreferences, avatarLocalUri };
     }
-    return { backup: { ...backup, images, followUpImages, timeCapsuleImages, appPreferences }, createdUris };
+    return { backup: { ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences }, createdUris };
   } catch (error) {
     createdUris.forEach(deleteJournalImage);
     throw error;
@@ -319,7 +366,7 @@ export async function materializeZipBackup(bytes: Uint8Array, onProgress?: ZipBa
   const { files, backup } = readZip(bytes);
   const createdUris: string[] = [];
   const hasAvatar = Boolean(backup.appPreferences?.avatarLocalUri);
-  const total = backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
+  const total = draftMediaCount(backup) + backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
   let completed = 0;
 
   async function restoreItem<T extends BackupMedia>(item: T): Promise<T> {
@@ -355,6 +402,7 @@ export async function materializeZipBackup(bytes: Uint8Array, onProgress?: ZipBa
     for (const item of backup.followUpImages ?? []) followUpImages.push(await restoreItem(item));
     const timeCapsuleImages = [] as NonNullable<JournalBackup['timeCapsuleImages']>;
     for (const item of backup.timeCapsuleImages ?? []) timeCapsuleImages.push(await restoreItem(item));
+    const drafts = await mapDraftMedia(backup.drafts, 'restore', restoreItem);
     let appPreferences = backup.appPreferences;
     if (appPreferences?.avatarLocalUri) {
       const avatarPath = appPreferences.avatarLocalUri;
@@ -366,7 +414,7 @@ export async function materializeZipBackup(bytes: Uint8Array, onProgress?: ZipBa
       onProgress?.(completed, total);
       appPreferences = { ...appPreferences, avatarLocalUri };
     }
-    return { backup: { ...backup, images, followUpImages, timeCapsuleImages, appPreferences }, createdUris };
+    return { backup: { ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences }, createdUris };
   } catch (error) {
     createdUris.forEach(deleteJournalImage);
     throw error;

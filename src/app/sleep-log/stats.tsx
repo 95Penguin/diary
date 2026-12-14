@@ -1,5 +1,8 @@
+import { LoadError, PageLoading } from '@/components/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -156,22 +159,18 @@ export default function SleepStatsScreen() {
       : `较上月${summary.difference > 0 ? '推迟' : '提前'} ${Math.abs(summary.difference)} 分钟`;
 
   return <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <View style={[styles.header, { borderBottomColor: readingTheme.border }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel="返回" hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable>
-      <Text style={[styles.title, { color: readingTheme.text }]}>睡眠统计</Text>
-      <View style={styles.headerSpace} />
-    </View>
+    <PageHeader title="睡眠统计" />
 
-    {loading ? <ActivityIndicator color={colors.primary} style={styles.loader} /> : loadError ? <View style={styles.message}><Text style={[styles.messageText, { color: readingTheme.secondary }]}>暂时无法读取睡眠记录</Text><Pressable onPress={() => void load()}><Text style={styles.retry}>重新加载</Text></Pressable></View> : <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+    {loading ? <PageLoading /> : loadError ? <LoadError title="暂时无法读取睡眠记录" onRetry={() => void load()} /> : <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
       <View style={styles.metricRow}>
         <MetricCard title="近 7 晚平均" value={formatClock(summary.sevenDayAverage)} detail={`${summary.week.length} / 7 晚有记录`} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} />
         <MetricCard title="近 30 晚平均" value={formatClock(summary.thirtyDayAverage)} detail={`${summary.month.length} / 30 晚有记录`} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} />
       </View>
 
       <View style={styles.monthNav}>
-        <Pressable accessibilityRole="button" accessibilityLabel="上一个月" onPress={() => changeMonth(-1)} style={[styles.monthArrow, { backgroundColor: readingTheme.surface }]}><Text style={styles.monthArrowText}>‹</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="上一个月" onPress={() => changeMonth(-1)} style={[styles.monthArrow, { backgroundColor: readingTheme.surface }]}><Text style={[styles.monthArrowText, { color: readingTheme.accent }]}>‹</Text></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="选择统计月份" onPress={openMonthPicker} style={styles.monthSelect}><Text style={[styles.monthTitle, { color: readingTheme.text }]}>{selectedYear}年{selectedMonth}月</Text></Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="下一个月" disabled={selectedYear === new Date().getFullYear() && selectedMonth === new Date().getMonth() + 1} onPress={() => changeMonth(1)} style={[styles.monthArrow, { backgroundColor: readingTheme.surface }, selectedYear === new Date().getFullYear() && selectedMonth === new Date().getMonth() + 1 && styles.disabled]}><Text style={styles.monthArrowText}>›</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="下一个月" disabled={selectedYear === new Date().getFullYear() && selectedMonth === new Date().getMonth() + 1} onPress={() => changeMonth(1)} style={[styles.monthArrow, { backgroundColor: readingTheme.surface }, selectedYear === new Date().getFullYear() && selectedMonth === new Date().getMonth() + 1 && styles.disabled]}><Text style={[styles.monthArrowText, { color: readingTheme.accent }]}>›</Text></Pressable>
       </View>
 
       <View style={[styles.chartCard, { backgroundColor: readingTheme.surface }]}>
@@ -185,15 +184,15 @@ export default function SleepStatsScreen() {
               if (point.y === null || next.y === null) return null;
               const dx = next.x - point.x;
               const dy = next.y - point.y;
-              return <View key={`${point.key}-line`} style={[styles.line, { left: point.x, top: point.y, width: Math.sqrt(dx * dx + dy * dy), backgroundColor: colors.primary, transform: [{ rotateZ: `${Math.atan2(dy, dx)}rad` }] }]} />;
+              return <View key={`${point.key}-line`} style={[styles.line, { left: point.x, top: point.y, width: Math.sqrt(dx * dx + dy * dy), backgroundColor: readingTheme.accent, transform: [{ rotateZ: `${Math.atan2(dy, dx)}rad` }] }]} />;
             })}
-            {points.map((point) => point.y === null ? null : <View key={point.key} accessibilityLabel={`${point.key} ${formatClock(point.record ? localMinutes(point.record.occurredAt) : null)}`} style={[styles.point, { left: point.x - 3, top: point.y - 3, backgroundColor: colors.primary, borderColor: readingTheme.surface }]} />)}
+            {points.map((point) => point.y === null ? null : <View key={point.key} accessibilityLabel={`${point.key} ${formatClock(point.record ? localMinutes(point.record.occurredAt) : null)}`} style={[styles.point, { backgroundColor: readingTheme.accent, left: point.x - 3, top: point.y - 3, borderColor: readingTheme.surface }]} />)}
           </View>
         </View> : <Text style={[styles.emptyText, { color: readingTheme.secondary }]}>这个月还没有记录</Text>}
         {selectedRecords.length ? <View style={styles.dateLabels}><Text style={[styles.dateLabel, { color: readingTheme.secondary }]}>1 日</Text><Text style={[styles.dateLabel, { color: readingTheme.secondary }]}>月中</Text><Text style={[styles.dateLabel, { color: readingTheme.secondary }]}>{summary.trend.length} 日</Text></View> : null}
       </View>
 
-      <Pressable accessibilityRole="button" onPress={() => router.push(`/sleep-log/history?year=${selectedYear}&month=${selectedMonth}` as Href)} style={[styles.historyLink, { backgroundColor: readingTheme.surface }]}><Text style={styles.historyLinkText}>查看本月记录</Text><SymbolView name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }} size={16} tintColor={colors.primary} /></Pressable>
+      <Pressable accessibilityRole="button" onPress={() => router.push(`/sleep-log/history?year=${selectedYear}&month=${selectedMonth}` as Href)} style={[styles.historyLink, { backgroundColor: readingTheme.surface }]}><Text style={[styles.historyLinkText, { color: readingTheme.accent }]}>查看本月记录</Text><SymbolView name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }} size={16} tintColor={readingTheme.accent} /></Pressable>
     </ScrollView>}
 
     <Modal transparent animationType="fade" visible={pickerVisible} onRequestClose={() => setPickerVisible(false)}>
@@ -224,12 +223,11 @@ function MetricCard({ title, value, detail, backgroundColor, textColor, secondar
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth },
-  back: { color: colors.primary, fontSize: 13 }, title: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, headerSpace: { width: 42 },
+
   content: { paddingHorizontal: spacing.xl, paddingTop: spacing.md, paddingBottom: 28, gap: spacing.md },
   metricRow: { flexDirection: 'row', gap: spacing.sm }, metricCard: { flex: 1, minWidth: 0, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radii.lg }, metricTitle: { fontSize: 10 }, metricValue: { marginTop: 2, fontFamily: fonts.serif, fontSize: 21, fontWeight: '600', fontVariant: ['tabular-nums'] }, metricDetail: { marginTop: 1, fontSize: 10 },
   monthNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, monthArrow: { width: 34, height: 34, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center' }, monthArrowText: { color: colors.primary, fontSize: 23, lineHeight: 26 }, monthSelect: { minHeight: 36, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md }, monthTitle: { fontFamily: fonts.serif, fontSize: 16, fontWeight: '600' }, disabled: { opacity: 0.35 },
   chartCard: { padding: spacing.md, borderRadius: radii.lg }, chartHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.sm }, chartTitle: { fontSize: 12, fontWeight: '700' }, chartNote: { flexShrink: 1, fontSize: 10, textAlign: 'right' }, chartBody: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }, axisLabels: { height: 72, justifyContent: 'space-between' }, axisLabel: { fontSize: 10, lineHeight: 12 }, plot: { flex: 1, height: 72, position: 'relative' }, gridLine: { position: 'absolute', left: 0, right: 0, height: StyleSheet.hairlineWidth }, line: { position: 'absolute', height: 1.5, transformOrigin: 'left center' }, point: { position: 'absolute', width: 6, height: 6, borderRadius: 3, borderWidth: 1 }, dateLabels: { flexDirection: 'row', justifyContent: 'space-between', marginLeft: 44, marginTop: spacing.xs }, dateLabel: { fontSize: 10 }, emptyText: { paddingVertical: spacing.lg, fontSize: 11 },
-  historyLink: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.lg }, historyLinkText: { color: colors.primary, fontSize: 11, fontWeight: '600' }, loader: { flex: 1 }, message: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm }, messageText: { fontSize: 12 }, retry: { color: colors.primary, fontSize: 11, fontWeight: '700' },
+  historyLink: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.lg }, historyLinkText: { color: colors.primary, fontSize: 11, fontWeight: '600' },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.xl, backgroundColor: colors.overlay }, pickerCard: { width: '100%', maxWidth: 390, borderRadius: radii.lg, padding: spacing.lg }, pickerTitle: { textAlign: 'center', fontFamily: fonts.serif, fontSize: 16, fontWeight: '600' }, yearStrip: { gap: spacing.sm, paddingVertical: spacing.md }, yearChip: { minWidth: 58, minHeight: 34, paddingHorizontal: spacing.md, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center' }, chipActive: { backgroundColor: colors.primary }, yearText: { fontSize: 11, fontWeight: '600' }, monthGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, justifyContent: 'space-between' }, monthChip: { width: '22%', minHeight: 38, alignItems: 'center', justifyContent: 'center', borderRadius: radii.md }, monthText: { fontSize: 11 }, monthDot: { position: 'absolute', bottom: 4, width: 4, height: 4, borderRadius: 2 }, pickerActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm, marginTop: spacing.sm }, pickerCancel: { minHeight: 40, paddingHorizontal: spacing.md, alignItems: 'center', justifyContent: 'center' }, pickerCancelText: { fontSize: 12 }, pickerConfirm: { minHeight: 40, paddingHorizontal: spacing.lg, borderRadius: radii.pill, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }, pickerConfirmText: { color: '#FFF', fontSize: 12, fontWeight: '700' },
 });

@@ -1,7 +1,9 @@
+import { LoadError, PageLoading, PageState } from '@/components/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, NativeScrollEvent, NativeSyntheticEvent, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Image } from 'expo-image';
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { captureRef } from 'react-native-view-shot';
@@ -85,9 +87,11 @@ export default function ShareCardScreen() {
     } finally { setSharing(false); setShareProgress(''); }
   }
 
-  if (loading) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><ActivityIndicator color={colors.primary} style={styles.center} /></SafeAreaView>;
-  if (loadError) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><View style={styles.center}><Text style={{ color: readingTheme.text }}>记录暂时没有加载出来</Text><Text style={[styles.loadErrorText, { color: readingTheme.secondary }]}>内容仍保存在本机，可以重新加载。</Text><View style={styles.loadErrorActions}><Pressable onPress={() => router.back()}><Text style={styles.backLink}>返回</Text></Pressable><Pressable onPress={() => setReloadKey((value) => value + 1)}><Text style={styles.backLink}>重新加载</Text></Pressable></View></View></SafeAreaView>;
-  if (!entry) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><View style={styles.center}><Text style={{ color: readingTheme.text }}>记录不存在</Text><Pressable onPress={() => router.back()}><Text style={styles.backLink}>返回</Text></Pressable></View></SafeAreaView>;
+  if (loading || loadError || !entry) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
+    <PageHeader title="分享卡片" />
+    {loading ? <PageLoading /> : loadError ? <LoadError title="记录暂时没有加载出来" onRetry={() => setReloadKey((value) => value + 1)} />
+      : <PageState title="记录不存在" />}
+  </SafeAreaView>;
 
   const imageUri = options.image ? shareCardImageUri(entry) : null;
   const pages = contentMode === 'full' ? shareCardPages(entry.content) : [shareCardText(entry.content)];
@@ -98,7 +102,7 @@ export default function ShareCardScreen() {
     setPreviewPage(Math.min(pages.length - 1, Math.max(0, Math.round(event.nativeEvent.contentOffset.x / pageInterval))));
   }
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <View style={[styles.header, { borderBottomColor: readingTheme.border }]}><Pressable accessibilityLabel="返回" hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable><Text style={[styles.title, { color: readingTheme.text }]}>分享卡片</Text><View style={styles.headerSpace} /></View>
+    <PageHeader title="分享卡片" />
     <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
       <Text style={[styles.hint, { color: readingTheme.secondary }]}>预览中只会出现你主动选择的信息</Text>
       <ScrollView ref={previewRef} horizontal decelerationRate="fast" disableIntervalMomentum snapToInterval={pageInterval} onMomentumScrollEnd={updatePreviewPage} showsHorizontalScrollIndicator={false} style={{ width: cardWidth }} contentContainerStyle={styles.cardPages}>
@@ -133,8 +137,7 @@ function Choice({ label, enabled, unavailable, onPress }: { label: string; enabl
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 }, center: { flex: 1, alignItems: 'center', justifyContent: 'center' }, loadErrorText: { marginTop: spacing.sm, fontSize: 11 }, loadErrorActions: { flexDirection: 'row', gap: spacing.xl, marginTop: spacing.md }, backLink: { color: colors.primary },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth }, back: { color: colors.primary, fontSize: 13 }, title: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, headerSpace: { width: 42 },
+  safe: { flex: 1 },
   scroll: { alignItems: 'center', padding: spacing.xl, paddingBottom: spacing.xxxl }, hint: { alignSelf: 'stretch', marginBottom: spacing.md, fontSize: 11, textAlign: 'center' },
   cardPages: { gap: spacing.md }, card: { overflow: 'hidden', padding: spacing.xxl, borderRadius: radii.lg, backgroundColor: '#FFFDF8', shadowColor: '#22332B', shadowOpacity: 0.12, shadowRadius: 16, shadowOffset: { width: 0, height: 7 }, elevation: 4 }, pageIndicator: { marginTop: spacing.sm, fontSize: 10, textAlign: 'center' },
   cardTop: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }, brand: { color: colors.primary, fontFamily: fonts.serif, fontSize: 18, fontWeight: '700', letterSpacing: 2 }, date: { color: colors.textSecondary, fontSize: 10 },

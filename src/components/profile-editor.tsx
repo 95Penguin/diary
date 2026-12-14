@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import { launchImageLibraryAsync } from 'expo-image-picker';
 
 import { showAppDialog } from '@/components/app-dialog-host';

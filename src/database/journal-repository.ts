@@ -15,7 +15,7 @@ type FollowUpRow = { id: string; entry_id: string; content: string; created_at: 
 type ImageRow = { id: string; entry_id: string; uri: string; width: number; height: number; sort_order: number; media_type: JournalMediaType; paired_video_uri: string | null; duration: number | null; thumbnail_uri: string | null };
 type TagRow = { entry_id: string; label: string };
 type DeletedEntryRow = EntryRow & { deleted_at: string };
-export type EntryFilterKind = 'none' | 'time' | 'location' | 'tag' | 'mood' | 'weather';
+export type EntryFilterKind = 'none' | 'time' | 'location' | 'tag' | 'mood' | 'weather' | 'media' | 'favorite' | 'followUp';
 export type EntryListFilter = { kind: EntryFilterKind; value: string | null };
 export type EntryListFilters = Partial<Record<Exclude<EntryFilterKind, 'none'>, string | null>>;
 export type EntryPageCursor = { occurredAt: string; createdAt: string; id: string };
@@ -173,7 +173,9 @@ export async function listEntries(db: SQLiteDatabase, query = ''): Promise<Entry
 export async function listMemoryEntryIndex(db: SQLiteDatabase): Promise<MemoryEntryIndex[]> {
   const rows = await db.getAllAsync<{ id: string; occurred_at: string; image_count: number }>(`
     SELECT e.id, e.occurred_at,
-      (SELECT COUNT(*) FROM entry_images i WHERE i.entry_id = e.id) AS image_count
+      (SELECT COUNT(*) FROM entry_images i WHERE i.entry_id = e.id) +
+      (SELECT COUNT(*) FROM follow_ups f JOIN follow_up_images i ON i.follow_up_id = f.id
+        WHERE f.entry_id = e.id AND f.deleted_at IS NULL) AS image_count
     FROM entries e
     WHERE e.deleted_at IS NULL
     ORDER BY e.occurred_at DESC
@@ -190,7 +192,7 @@ export async function getRandomMemoryEntry(db: SQLiteDatabase, before: string): 
     SELECT e.id, e.content, e.occurred_at, e.created_at, e.updated_at, e.mood, e.weather,
       e.favorited_at, e.location_name, e.latitude, e.longitude
     FROM entries e
-    WHERE e.deleted_at IS NULL AND e.occurred_at <= ?
+    WHERE e.deleted_at IS NULL AND julianday(e.occurred_at) <= julianday(?)
       AND NOT EXISTS (
         SELECT 1 FROM memory_suppressed_entries s WHERE s.entry_id = e.id
       )
@@ -201,15 +203,28 @@ export async function getRandomMemoryEntry(db: SQLiteDatabase, before: string): 
   return (await attachFollowUps(db, [row]))[0];
 }
 
-export async function listMemoryTagIndex(db: SQLiteDatabase): Promise<{ entryId: string; label: string }[]> {
-  const rows = await db.getAllAsync<TagRow>(`
+export async function listMemoryTagIndex(db: SQLiteDatabase) {
+  return listMemoryAttributeIndex(db, 'tag');
+}
+
+export async function listMemoryAttributeIndex(db: SQLiteDatabase, kind: 'tag' | 'location' | 'mood') {
+  const column = kind === 'location' ? 'location_name' : 'mood';
+  const rows = await db.getAllAsync<TagRow>(kind === 'tag' ? `
     SELECT t.entry_id, t.label FROM entry_tags t
     INNER JOIN entries e ON e.id = t.entry_id
     WHERE e.deleted_at IS NULL
     ORDER BY t.label COLLATE NOCASE ASC, t.entry_id ASC
+  ` : `
+    SELECT id AS entry_id, ${column} AS label FROM entries
+    WHERE deleted_at IS NULL AND ${column} IS NOT NULL AND ${column} != ''
   `);
   return rows.map((row) => ({ entryId: row.entry_id, label: row.label }));
 }
+
+export async function restoreMemoryRecommendation(db: SQLiteDatabase, entryId: string) {
+  await db.runAsync('DELETE FROM memory_suppressed_entries WHERE entry_id = ?', entryId);
+}
+
 
 export async function listEntryManagementSummaries(db: SQLiteDatabase): Promise<EntryManagementSummary[]> {
   const [rows, tagRows] = await Promise.all([
@@ -291,7 +306,19 @@ function startOfLocalDay(date: Date) {
 
 function appendEntryFilter(where: string[], params: (string | number)[], filter?: EntryListFilter) {
   if (!filter?.value || filter.kind === 'none') return;
-  if (filter.kind === 'location') {
+  if (filter.kind === 'favorite') {
+    where.push('e.favorited_at IS NOT NULL');
+  } else if (filter.kind === 'followUp') {
+    const exists = 'EXISTS (SELECT 1 FROM follow_ups f WHERE f.entry_id = e.id AND f.deleted_at IS NULL)';
+    where.push(filter.value === 'no' ? 'NOT ' + exists : exists);
+  } else if (filter.kind === 'media') {
+    const mediaType = filter.value === 'video' ? " AND i.media_type = 'video'"
+      : filter.value === 'image' ? " AND i.media_type IN ('image', 'livePhoto')" : '';
+    const hasMedia = `(EXISTS (SELECT 1 FROM entry_images i WHERE i.entry_id = e.id${mediaType})
+      OR EXISTS (SELECT 1 FROM follow_ups f JOIN follow_up_images i ON i.follow_up_id = f.id
+        WHERE f.entry_id = e.id AND f.deleted_at IS NULL${mediaType}))`;
+    where.push(filter.value === 'none' ? 'NOT ' + hasMedia : hasMedia);
+  } else if (filter.kind === 'location') {
     where.push('e.location_name = ?');
     params.push(filter.value);
   } else if (filter.kind === 'tag') {
@@ -318,17 +345,19 @@ function appendEntryFilter(where: string[], params: (string | number)[], filter?
       end.setDate(end.getDate() + 1);
     } else if (filter.value === '7days' || filter.value === '30days') {
       start = new Date(startOfLocalDay(now));
+      end = new Date(start);
+      end.setDate(end.getDate() + 1);
       start.setDate(start.getDate() - (filter.value === '7days' ? 6 : 29));
     } else if (filter.value === 'year') {
       start = new Date(now.getFullYear(), 0, 1);
       end = new Date(now.getFullYear() + 1, 0, 1);
     }
     if (start) {
-      where.push('e.occurred_at >= ?');
+      where.push('julianday(e.occurred_at) >= julianday(?)');
       params.push(start.toISOString());
     }
     if (end) {
-      where.push('e.occurred_at < ?');
+      where.push('julianday(e.occurred_at) < julianday(?)');
       params.push(end.toISOString());
     }
   }
@@ -449,11 +478,8 @@ export async function countEntriesForLocalDate(db: SQLiteDatabase, year: number,
   return row?.count ?? 0;
 }
 
-export async function countEntriesMatchingFilters(db: SQLiteDatabase, filters: EntryListFilters = {}) {
-  const where = ['e.deleted_at IS NULL'];
-  const params: (string | number)[] = [];
-  (Object.entries(filters) as [Exclude<EntryFilterKind, 'none'>, string | null][])
-    .forEach(([kind, value]) => appendEntryFilter(where, params, { kind, value }));
+export async function countEntriesMatchingFilters(db: SQLiteDatabase, filters: EntryListFilters = {}, query = '') {
+  const { where, params } = searchConditions(query.trim(), filters);
   const row = await db.getFirstAsync<{ count: number }>(
     `SELECT COUNT(*) AS count FROM entries e WHERE ${where.join(' AND ')}`,
     params,
@@ -948,56 +974,70 @@ export async function listEntriesForDate(db: SQLiteDatabase, date: string): Prom
   return attachFollowUps(db, rows);
 }
 
-export async function searchEntrySummaries(
-  db: SQLiteDatabase,
-  query: string,
-  options: { range?: { start: string; end: string }; limit?: number; offset?: number } = {},
-): Promise<{ results: SearchResultSummary[]; hasMore: boolean }> {
-  const keyword = query.trim();
-  if (!keyword) return { results: [], hasMore: false };
-  const escaped = keyword.replace(/[\\%_]/g, '\\$&');
-  const like = `%${escaped}%`;
-  const useFullTextIndex = /[\p{L}\p{N}]{3}/u.test(keyword);
-  const limit = Math.max(1, Math.min(options.limit ?? 20, 50));
-  const offset = Math.max(0, options.offset ?? 0);
-  const params: (string | number)[] = [like, like, like];
-  if (useFullTextIndex) params.push(`"${keyword.replace(/"/g, '""')}"`);
-  params.push(like, like, like);
-  let dateWhere = '';
-  if (options.range) {
-    dateWhere = ' AND e.occurred_at >= ? AND e.occurred_at < ?';
-    params.push(options.range.start, options.range.end);
+function searchConditions(keyword: string, filters: EntryListFilters = {}, range?: { start: string; end: string }) {
+  const where = ['e.deleted_at IS NULL'];
+  const params: (string | number)[] = [];
+  (Object.entries(filters) as [Exclude<EntryFilterKind, 'none'>, string | null][])
+    .forEach(([kind, value]) => appendEntryFilter(where, params, { kind, value }));
+  if (range) {
+    where.push('julianday(e.occurred_at) >= julianday(?) AND julianday(e.occurred_at) < julianday(?)');
+    params.push(range.start, range.end);
   }
-  params.push(limit + 1, offset);
-  const rows = await db.getAllAsync<{
-    id: string; content: string; occurred_at: string;
-    matching_follow_up_id: string | null; matching_follow_up: string | null; matching_tag: string | null;
-  }>(`
-    SELECT e.id, e.content, e.occurred_at,
-      (SELECT f.id FROM follow_ups f WHERE f.entry_id = e.id AND f.deleted_at IS NULL AND f.content LIKE ? ESCAPE '\\' ORDER BY f.created_at ASC LIMIT 1) AS matching_follow_up_id,
-      (SELECT f.content FROM follow_ups f WHERE f.entry_id = e.id AND f.deleted_at IS NULL AND f.content LIKE ? ESCAPE '\\' ORDER BY f.created_at ASC LIMIT 1) AS matching_follow_up,
-      (SELECT t.label FROM entry_tags t WHERE t.entry_id = e.id AND t.label LIKE ? ESCAPE '\\' ORDER BY t.sort_order ASC LIMIT 1) AS matching_tag
-    FROM entries e
-    WHERE e.deleted_at IS NULL
-    ${useFullTextIndex ? 'AND e.rowid IN (SELECT rowid FROM entry_search WHERE entry_search MATCH ?)' : ''}
-    AND (
+  const like = `%${keyword.replace(/[\\%_]/g, '\\$&')}%`;
+  if (keyword) {
+    // The trigram index covers the body, follow-ups and tags. Locations live on entries.
+    const indexed = /[\p{L}\p{N}]{3}/u.test(keyword);
+    if (indexed) params.push(`"${keyword.replace(/"/g, '""')}"`);
+    where.push(`((${indexed ? 'e.rowid IN (SELECT rowid FROM entry_search WHERE entry_search MATCH ?) AND ' : ''}(
       e.content LIKE ? ESCAPE '\\'
       OR EXISTS (SELECT 1 FROM follow_ups f WHERE f.entry_id = e.id AND f.deleted_at IS NULL AND f.content LIKE ? ESCAPE '\\')
       OR EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id AND t.label LIKE ? ESCAPE '\\')
-    )${dateWhere}
+    )) OR e.location_name LIKE ? ESCAPE '\\')`);
+    params.push(like, like, like, like);
+  }
+  return { where, params, like };
+}
+
+export async function searchEntrySummaries(
+  db: SQLiteDatabase,
+  query: string,
+  options: { filters?: EntryListFilters; range?: { start: string; end: string }; limit?: number; offset?: number } = {},
+): Promise<{ results: SearchResultSummary[]; hasMore: boolean }> {
+  const keyword = query.trim();
+  if (!keyword && !options.range && !Object.values(options.filters ?? {}).some(Boolean)) return { results: [], hasMore: false };
+  const { where, params, like } = searchConditions(keyword, options.filters, options.range);
+  const limit = Math.max(1, Math.min(options.limit ?? 20, 50));
+  const offset = Math.max(0, options.offset ?? 0);
+  const matchColumns = keyword ? `
+    (SELECT f.id FROM follow_ups f WHERE f.entry_id = e.id AND f.deleted_at IS NULL AND f.content LIKE ? ESCAPE '\\' ORDER BY f.created_at, f.id LIMIT 1) AS matching_follow_up_id,
+    (SELECT f.content FROM follow_ups f WHERE f.entry_id = e.id AND f.deleted_at IS NULL AND f.content LIKE ? ESCAPE '\\' ORDER BY f.created_at, f.id LIMIT 1) AS matching_follow_up,
+    (SELECT t.label FROM entry_tags t WHERE t.entry_id = e.id AND t.label LIKE ? ESCAPE '\\' ORDER BY t.sort_order LIMIT 1) AS matching_tag,` : '';
+  if (keyword) params.unshift(like, like, like);
+  const rows = await db.getAllAsync<{
+    id: string; content: string; occurred_at: string; location_name: string | null; favorited_at: string | null; media_count: number;
+    matching_follow_up_id?: string; matching_follow_up?: string; matching_tag?: string;
+  }>(`
+    SELECT e.id, e.content, e.occurred_at, e.location_name, e.favorited_at, ${matchColumns}
+      (SELECT COUNT(*) FROM entry_images i WHERE i.entry_id = e.id) +
+      (SELECT COUNT(*) FROM follow_ups f JOIN follow_up_images i ON f.id = i.follow_up_id
+        WHERE f.entry_id = e.id AND f.deleted_at IS NULL) AS media_count
+    FROM entries e WHERE ${where.join(' AND ')}
     ORDER BY e.occurred_at DESC, e.created_at DESC, e.id DESC
     LIMIT ? OFFSET ?
-  `, params);
+  `, [...params, limit + 1, offset]);
   const normalized = keyword.toLocaleLowerCase();
   return {
     hasMore: rows.length > limit,
     results: rows.slice(0, limit).map((row) => {
       const sources: SearchResultSummary['sources'] = [];
-      if (row.content.toLocaleLowerCase().includes(normalized)) sources.push('content');
+      if (keyword && row.content.toLocaleLowerCase().includes(normalized)) sources.push('content');
       if (row.matching_follow_up) sources.push('followUp');
       if (row.matching_tag) sources.push('tag');
+      const matchingLocation = keyword && row.location_name?.toLocaleLowerCase().includes(normalized) ? row.location_name : undefined;
+      if (matchingLocation) sources.push('location');
       return {
         entry: { id: row.id, content: row.content, occurredAt: row.occurred_at }, sources,
+        favorite: Boolean(row.favorited_at), mediaCount: row.media_count, matchingLocation,
         matchingFollowUp: row.matching_follow_up ?? undefined,
         matchingFollowUpId: row.matching_follow_up_id ?? undefined,
         matchingTag: row.matching_tag ?? undefined,
@@ -1013,22 +1053,11 @@ export async function searchEntries(
 ): Promise<SearchResult[]> {
   const keyword = query.trim();
   if (!keyword) return [];
-  const escaped = keyword.replace(/[\\%_]/g, '\\$&');
-  const like = `%${escaped}%`;
-  const params: string[] = [like, like, like];
-  let dateWhere = '';
-  if (range) {
-    dateWhere = ' AND e.occurred_at >= ? AND e.occurred_at < ?';
-    params.push(range.start, range.end);
-  }
+  const { where, params } = searchConditions(keyword, {}, range);
   const rows = await db.getAllAsync<EntryRow>(
     `SELECT e.id, e.content, e.occurred_at, e.created_at, e.updated_at, e.mood, e.weather, e.favorited_at, e.location_name, e.latitude, e.longitude FROM entries e
-     WHERE e.deleted_at IS NULL AND (e.content LIKE ? ESCAPE '\\' OR EXISTS (
-       SELECT 1 FROM follow_ups f WHERE f.entry_id = e.id AND f.deleted_at IS NULL
-       AND f.content LIKE ? ESCAPE '\\') OR EXISTS (
-       SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id AND t.label LIKE ? ESCAPE '\\'))
-       ${dateWhere}
-     ORDER BY e.occurred_at DESC, e.created_at DESC`, params,
+     WHERE ${where.join(' AND ')}
+     ORDER BY e.occurred_at DESC, e.created_at DESC, e.id DESC`, params,
   );
   const entries = await attachFollowUps(db, rows);
   const normalized = keyword.toLocaleLowerCase();
@@ -1040,13 +1069,41 @@ export async function searchEntries(
     if (matchingFollowUp) sources.push('followUp');
     const matchingTag = entry.tags.find((tag) => tag.toLocaleLowerCase().includes(normalized));
     if (matchingTag) sources.push('tag');
-    return { entry, sources, matchingFollowUp, matchingFollowUpId: followUpMatch?.id, matchingTag };
+    const matchingLocation = entry.locationName?.toLocaleLowerCase().includes(normalized) ? entry.locationName : undefined;
+    if (matchingLocation) sources.push('location');
+    return { entry, sources, matchingLocation, matchingFollowUp, matchingFollowUpId: followUpMatch?.id, matchingTag };
   });
 }
 
-export async function getEntry(db: SQLiteDatabase, id: string): Promise<Entry | null> {
+type PendingTextKind = 'edit' | 'follow-up';
+
+export async function getPendingText(db: SQLiteDatabase, kind: PendingTextKind, id: string) {
+  const row = await db.getFirstAsync<{ value: string }>('SELECT value FROM kv_store WHERE key = ?', kind + ':' + id);
+  return row?.value ?? null;
+}
+
+// Null means discard. An empty edit may be intentional when an entry has photos.
+export async function setPendingText(db: SQLiteDatabase, kind: PendingTextKind, id: string, text: string | null) {
+  const key = kind + ':' + id;
+  if (text === null) {
+    await db.runAsync('DELETE FROM kv_store WHERE key = ?', key);
+  } else {
+    await db.runAsync(
+      'INSERT OR REPLACE INTO kv_store (key, value) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM entries WHERE id = ? AND deleted_at IS NULL)',
+      key, text, id,
+    );
+  }
+}
+
+export async function getEntry(db: SQLiteDatabase, id: string, filters?: EntryListFilters): Promise<Entry | null> {
+  const where = ['e.id = ?', 'e.deleted_at IS NULL'];
+  const params: (string | number)[] = [id];
+  if (filters) {
+    (Object.entries(filters) as [Exclude<EntryFilterKind, 'none'>, string | null][])
+      .forEach(([kind, value]) => appendEntryFilter(where, params, { kind, value }));
+  }
   const row = await db.getFirstAsync<EntryRow>(
-    'SELECT id, content, occurred_at, created_at, updated_at, mood, weather, favorited_at, location_name, latitude, longitude FROM entries WHERE id = ? AND deleted_at IS NULL', id,
+    `SELECT id, content, occurred_at, created_at, updated_at, mood, weather, favorited_at, location_name, latitude, longitude FROM entries e WHERE ${where.join(' AND ')}`, ...params,
   );
   if (!row) return null;
   return (await attachFollowUps(db, [row]))[0];
@@ -1137,6 +1194,7 @@ export async function updateEntryWithDetails(
     for (const [index, label] of tags.entries()) await txn.runAsync(
       'INSERT INTO entry_tags (entry_id, label, sort_order) VALUES (?, ?, ?)', id, label, index,
     );
+    await setPendingText(txn, 'edit', id, null);
   });
   publishJournalDataChange('entries', 'metadata', 'media');
   return existing.filter((image) => !keptUris.has(image.uri)).map((image) => image.uri);
@@ -1363,8 +1421,8 @@ export async function batchDeleteEntries(db: SQLiteDatabase, ids: string[]) {
   const placeholders = sqlPlaceholders(ids);
   await db.withTransactionAsync(async () => {
     const txn = db;
-    await txn.runAsync(`UPDATE entries SET deleted_at = ?, updated_at = ? WHERE id IN (${placeholders})`, now, now, ...ids);
-    await txn.runAsync(`UPDATE follow_ups SET deleted_at = ?, updated_at = ? WHERE entry_id IN (${placeholders})`, now, now, ...ids);
+    await txn.runAsync(`UPDATE entries SET deleted_at = ?, updated_at = ? WHERE id IN (${placeholders}) AND deleted_at IS NULL`, now, now, ...ids);
+    await txn.runAsync(`UPDATE follow_ups SET deleted_at = ?, updated_at = ? WHERE entry_id IN (${placeholders}) AND deleted_at IS NULL`, now, now, ...ids);
   });
   publishJournalDataChange('entries', 'metadata', 'media');
 }
@@ -1428,8 +1486,8 @@ export async function deleteEntry(db: SQLiteDatabase, id: string) {
   const now = new Date().toISOString();
   await db.withTransactionAsync(async () => {
     const txn = db;
-    await txn.runAsync('UPDATE entries SET deleted_at = ?, updated_at = ? WHERE id = ?', now, now, id);
-    await txn.runAsync('UPDATE follow_ups SET deleted_at = ?, updated_at = ? WHERE entry_id = ?', now, now, id);
+    await txn.runAsync('UPDATE entries SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', now, now, id);
+    await txn.runAsync('UPDATE follow_ups SET deleted_at = ?, updated_at = ? WHERE entry_id = ? AND deleted_at IS NULL', now, now, id);
   });
   publishJournalDataChange('entries', 'metadata', 'media');
   return [];
@@ -1482,7 +1540,10 @@ export async function permanentlyDeleteEntry(db: SQLiteDatabase, id: string) {
      SELECT i.thumbnail_uri AS uri FROM follow_up_images i JOIN follow_ups f ON f.id = i.follow_up_id WHERE f.entry_id = ? AND i.thumbnail_uri IS NOT NULL`,
     id, id, id, id, id, id,
   );
-  await db.runAsync('DELETE FROM entries WHERE id = ? AND deleted_at IS NOT NULL', id);
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM entries WHERE id = ? AND deleted_at IS NOT NULL', id);
+    await db.runAsync('DELETE FROM kv_store WHERE key IN (?, ?)', 'edit:' + id, 'follow-up:' + id);
+  });
   await cleanupOrphanMediaMetadata(db).catch(() => undefined);
   publishJournalDataChange('entries', 'metadata', 'media');
   return images.map((image) => image.uri);
@@ -1520,6 +1581,9 @@ export async function cleanupExpiredTrash(db: SQLiteDatabase, retentionDays = 30
     cutoff, cutoff, cutoff, cutoff, cutoff, cutoff,
   );
   const deleted = await db.runAsync('DELETE FROM entries WHERE deleted_at IS NOT NULL AND deleted_at < ?', cutoff);
+  await db.runAsync(`DELETE FROM kv_store
+    WHERE (key LIKE 'edit:%' OR key LIKE 'follow-up:%')
+    AND NOT EXISTS (SELECT 1 FROM entries WHERE id = substr(key, instr(key, ':') + 1))`);
   await cleanupOrphanMediaMetadata(db).catch(() => undefined);
   if (deleted.changes) publishJournalDataChange('entries', 'metadata', 'media');
   return images.map((image) => image.uri);
@@ -1540,7 +1604,8 @@ export async function getJournalStats(db: SQLiteDatabase): Promise<JournalStats>
   return row ?? { entries: 0, followUps: 0, images: 0, deleted: 0 };
 }
 
-export async function createJournalExport(db: SQLiteDatabase): Promise<JournalBackup> {
+export async function createJournalExport(db: SQLiteDatabase, includeDrafts = false): Promise<JournalBackup> {
+  const drafts = includeDrafts ? await listDrafts(db) : undefined;
   const sleepRecords = await db.getAllAsync<{ id: string; night_date: string; occurred_at: string; created_at: string; updated_at: string }>(
     'SELECT id, night_date, occurred_at, created_at, updated_at FROM sleep_records ORDER BY night_date ASC',
   );
@@ -1558,7 +1623,7 @@ export async function createJournalExport(db: SQLiteDatabase): Promise<JournalBa
   }>('SELECT id, entry_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri FROM entry_images ORDER BY entry_id, sort_order ASC');
   const followUpImages = await db.getAllAsync<{
     id: string; follow_up_id: string; uri: string; width: number; height: number; sort_order: number; created_at: string; media_type: JournalMediaType; paired_video_uri: string | null; duration: number | null; thumbnail_uri: string | null;
-  }>('SELECT id, follow_up_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri FROM follow_up_images ORDER BY follow_up_id, sort_order ASC');
+  }>('SELECT id, follow_up_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri FROM follow_up_images WHERE follow_up_id IN (SELECT f.id FROM follow_ups f JOIN entries e ON e.id = f.entry_id WHERE f.deleted_at IS NULL OR f.deleted_at = e.deleted_at) ORDER BY follow_up_id, sort_order ASC');
   const tags = await db.getAllAsync<{ entry_id: string; label: string; sort_order: number }>(
     'SELECT entry_id, label, sort_order FROM entry_tags ORDER BY entry_id, sort_order ASC',
   );
@@ -1576,6 +1641,8 @@ export async function createJournalExport(db: SQLiteDatabase): Promise<JournalBa
   const mediaMetadata = await db.getAllAsync<{ id: string; source: 'entry' | 'followUp' | 'timeCapsule'; captured_at: string | null; mime_type: string | null; original_filename: string | null }>(`
     SELECT i.id, 'entry' AS source, m.captured_at, m.mime_type, m.original_filename FROM entry_images i INNER JOIN media_metadata m ON m.uri = i.uri
     UNION ALL SELECT i.id, 'followUp' AS source, m.captured_at, m.mime_type, m.original_filename FROM follow_up_images i INNER JOIN media_metadata m ON m.uri = i.uri
+      JOIN follow_ups f ON f.id = i.follow_up_id JOIN entries e ON e.id = f.entry_id
+      WHERE f.deleted_at IS NULL OR f.deleted_at = e.deleted_at
     UNION ALL SELECT i.id, 'timeCapsule' AS source, m.captured_at, m.mime_type, m.original_filename FROM time_capsule_images i INNER JOIN media_metadata m ON m.uri = i.uri
   `);
   const metadataCatalog = await getMetadataCatalog(db);
@@ -1606,7 +1673,8 @@ export async function createJournalExport(db: SQLiteDatabase): Promise<JournalBa
   }
   return {
     format: 'shishi-journal',
-    version: 16,
+    version: includeDrafts ? 17 : 16,
+    drafts,
     sleepRecords: sleepRecords.map((item) => ({ id: item.id, nightDate: item.night_date, occurredAt: item.occurred_at, createdAt: item.created_at, updatedAt: item.updated_at })),
     sleepRecordDeletions: sleepRecordDeletions.map((item) => ({ id: item.id, deletedAt: item.deleted_at })),
     exportedAt: new Date().toISOString(),
@@ -1648,15 +1716,22 @@ export async function createJournalExport(db: SQLiteDatabase): Promise<JournalBa
   };
 }
 
-export async function getLastExportAt(db: SQLiteDatabase) {
+// Pre-1.0.13 exports included dismissed share sheets. Preserve that history separately.
+export async function getLegacyExportAt(db: SQLiteDatabase) {
   const row = await db.getFirstAsync<{ value: string }>("SELECT value FROM kv_store WHERE key = 'last-export-at'");
   return row?.value ?? null;
 }
 
-export async function saveLastExportAt(db: SQLiteDatabase, value: string) {
+export async function getLastExportAt(db: SQLiteDatabase) {
+  const row = await db.getFirstAsync<{ value: string }>("SELECT value FROM kv_store WHERE key = 'last-complete-backup-at'");
+  return row?.value ?? null;
+}
+
+export async function recordVerifiedBackup(db: SQLiteDatabase, value: string, missingMedia: number) {
+  if (missingMedia !== 0) return;
   await db.runAsync(
-    `INSERT INTO kv_store (key, value) VALUES ('last-export-at', ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`, value,
+    `INSERT INTO kv_store (key, value) VALUES ('last-complete-backup-at', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE excluded.value > kv_store.value`, value,
   );
 }
 
@@ -1694,6 +1769,27 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
   // reads are mixed into expo-sqlite's temporary exclusive connection.
   await db.withTransactionAsync(async () => {
     const txn = db;
+    // Keep attachments and tags consistent with the winning local record.
+    const newerEntries = new Set<string>();
+    const newerFollowUps = new Set<string>();
+    const newerCapsules = new Set<string>();
+    const skippedMedia = new Set<string>();
+    if (backup.drafts?.length) {
+      result.createdDrafts = 0;
+      result.skippedDrafts = 0;
+      for (const draft of backup.drafts) {
+        // Drafts are unpublished work. Never overwrite an existing local draft.
+        const inserted = await txn.runAsync(
+          `INSERT INTO drafts (id, content, occurred_at, mood, weather, tags_json, images_json,
+            location_name, latitude, longitude, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+          draft.id, draft.content, draft.occurredAt, draft.mood, draft.weather, JSON.stringify(draft.tags),
+          JSON.stringify(draft.images), draft.locationName, draft.latitude, draft.longitude, draft.createdAt, draft.updatedAt,
+        );
+        if (inserted.changes) result.createdDrafts++;
+        else result.skippedDrafts++;
+      }
+    }
     for (const entry of backup.entries) {
       const existing = await txn.getFirstAsync<{ updated_at: string }>('SELECT updated_at FROM entries WHERE id = ?', entry.id);
       if (!existing) {
@@ -1708,7 +1804,7 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
           entry.content, entry.occurredAt, entry.updatedAt, entry.deletedAt, entry.mood ?? null, entry.weather ?? null, entry.favoritedAt ?? null, entry.locationName ?? null, entry.latitude ?? null, entry.longitude ?? null, entry.id,
         );
         result.updatedEntries += 1;
-      }
+      } else if (entry.updatedAt < existing.updated_at) newerEntries.add(entry.id);
     }
     if (backup.sleepHistoryCorrection) {
       const preservedCorrectedIds = new Set<string>();
@@ -1794,9 +1890,10 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
           item.content, item.updatedAt, item.deletedAt, item.id,
         );
         result.updatedFollowUps += 1;
-      }
+      } else if (item.updatedAt < existing.updated_at) newerFollowUps.add(item.id);
     }
     for (const tag of backup.tags) {
+      if (newerEntries.has(tag.entryId)) continue;
       const parent = await txn.getFirstAsync<{ id: string }>('SELECT id FROM entries WHERE id = ?', tag.entryId);
       if (!parent) continue;
       const inserted = await txn.runAsync(
@@ -1806,6 +1903,7 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
       result.tags += inserted.changes;
     }
     if (backup.version >= 6) for (const image of backup.images) {
+      if (newerEntries.has(image.entryId)) { skippedMedia.add('entry:' + image.id); continue; }
       const parent = await txn.getFirstAsync<{ id: string }>('SELECT id FROM entries WHERE id = ?', image.entryId);
       if (!parent || !image.localUri) continue;
       await txn.runAsync(
@@ -1815,6 +1913,7 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
       );
     }
     if (backup.version >= 7) for (const image of backup.followUpImages ?? []) {
+      if (newerFollowUps.has(image.followUpId)) { skippedMedia.add('followUp:' + image.id); continue; }
       const parent = await txn.getFirstAsync<{ id: string }>('SELECT id FROM follow_ups WHERE id = ?', image.followUpId);
       if (!parent || !image.localUri) continue;
       await txn.runAsync(
@@ -1841,14 +1940,16 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
     }
     for (const capsule of backup.timeCapsules ?? []) {
       const existing = await txn.getFirstAsync<{ updated_at: string }>('SELECT updated_at FROM time_capsules WHERE id = ?', capsule.id);
+      if (existing && capsule.updatedAt < existing.updated_at) newerCapsules.add(capsule.id);
       if (!existing) await txn.runAsync('INSERT INTO time_capsules (id, title, content, open_at, opened_at, created_at, updated_at, deleted_at, notification_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', capsule.id, capsule.title, capsule.content, capsule.openAt, capsule.openedAt, capsule.createdAt, capsule.updatedAt, capsule.deletedAt, capsule.notificationEnabled ? 1 : 0);
       else if (capsule.updatedAt > existing.updated_at) await txn.runAsync('UPDATE time_capsules SET title = ?, content = ?, open_at = ?, opened_at = ?, updated_at = ?, deleted_at = ?, notification_enabled = ? WHERE id = ?', capsule.title, capsule.content, capsule.openAt, capsule.openedAt, capsule.updatedAt, capsule.deletedAt, capsule.notificationEnabled ? 1 : 0, capsule.id);
     }
     for (const reply of backup.timeCapsuleReplies ?? []) {
       const parent = await txn.getFirstAsync<{ id: string }>('SELECT id FROM time_capsules WHERE id = ?', reply.capsuleId);
-      if (parent) await txn.runAsync('INSERT INTO time_capsule_replies (id, capsule_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at', reply.id, reply.capsuleId, reply.content, reply.createdAt, reply.updatedAt);
+      if (parent) await txn.runAsync('INSERT INTO time_capsule_replies (id, capsule_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at WHERE excluded.updated_at > time_capsule_replies.updated_at', reply.id, reply.capsuleId, reply.content, reply.createdAt, reply.updatedAt);
     }
     for (const image of backup.timeCapsuleImages ?? []) {
+      if (newerCapsules.has(image.capsuleId)) { skippedMedia.add('timeCapsule:' + image.id); continue; }
       const parent = await txn.getFirstAsync<{ id: string }>('SELECT id FROM time_capsules WHERE id = ?', image.capsuleId);
       if (!parent || !image.localUri) continue;
       await txn.runAsync(`INSERT INTO time_capsule_images (id, capsule_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1908,6 +2009,7 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
       );
     }
     for (const metadata of backup.mediaMetadata ?? []) {
+      if (skippedMedia.has(metadata.source + ':' + metadata.id)) continue;
       const table = metadata.source === 'entry' ? 'entry_images' : metadata.source === 'followUp' ? 'follow_up_images' : 'time_capsule_images';
       const row = await txn.getFirstAsync<{ uri: string }>(`SELECT uri FROM ${table} WHERE id = ?`, metadata.id);
       if (row?.uri) await txn.runAsync(
@@ -1966,6 +2068,7 @@ export async function createFollowUpWithImages(
       'INSERT INTO follow_up_images (id, follow_up_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       createId(), id, image.uri, image.width, image.height, index, now, image.mediaType ?? 'image', image.pairedVideoUri ?? null, image.duration ?? null, image.thumbnailUri ?? null,
     );
+    await setPendingText(txn, 'follow-up', entryId, null);
   });
   publishJournalDataChange('entries', 'media');
   return id;
@@ -2084,16 +2187,20 @@ function mapDraft(row: DraftRow): Draft {
 async function migrateLegacyDraft(db: SQLiteDatabase) {
   const row = await db.getFirstAsync<{ value: string }>("SELECT value FROM kv_store WHERE key = 'entry-draft'");
   if (!row) return;
-  try {
-    const legacy = JSON.parse(row.value) as { content?: string; occurredAt?: string; updatedAt?: string; tags?: string[]; mood?: string | null };
-    if (!legacy.content?.trim()) return;
-    const id = createId(); const now = legacy.updatedAt ?? new Date().toISOString();
-    await db.runAsync(
+  let legacy: { content?: string; occurredAt?: string; updatedAt?: string; tags?: string[]; mood?: string | null };
+  try { legacy = JSON.parse(row.value); }
+  catch { return; }
+  if (typeof legacy?.content !== 'string' || !legacy.content.trim()) return;
+  const now = legacy.updatedAt ?? new Date().toISOString();
+  await db.withTransactionAsync(async () => {
+    const txn = db;
+    const removed = await txn.runAsync("DELETE FROM kv_store WHERE key = 'entry-draft' AND value = ?", row.value);
+    if (!removed.changes) return;
+    await txn.runAsync(
       'INSERT INTO drafts (id, content, occurred_at, mood, weather, tags_json, images_json, location_name, latitude, longitude, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, legacy.content, legacy.occurredAt ?? now, legacy.mood ?? null, null, JSON.stringify(legacy.tags ?? []), '[]', null, null, null, now, now,
+      createId(), legacy.content!, legacy.occurredAt ?? now, legacy.mood ?? null, null, JSON.stringify(legacy.tags ?? []), '[]', null, null, null, now, now,
     );
-  } catch { /* Ignore an unreadable legacy draft. */ }
-  finally { await db.runAsync("DELETE FROM kv_store WHERE key = 'entry-draft'"); }
+  });
 }
 
 export function createDraftId() { return createId(); }

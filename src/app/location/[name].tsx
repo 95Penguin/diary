@@ -1,5 +1,8 @@
+import { LoadError, PageLoading, PageState } from '@/components/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -109,30 +112,26 @@ export default function LocationDetailScreen() {
     await load();
   }
 
-  if (loading) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><ActivityIndicator style={styles.loader} color={colors.primary} /></SafeAreaView>;
-  if (loadError) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><View style={[styles.header, { borderBottomColor: readingTheme.border }]}><Pressable hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable><Text style={[styles.headerTitle, { color: readingTheme.text }]}>地点详情</Text><View style={styles.headerSpace} /></View><View style={styles.empty}><Text style={[styles.emptyTitle, { color: readingTheme.text }]}>地点详情暂时没有加载出来</Text><Text style={[styles.emptyText, { color: readingTheme.secondary }]}>记录仍保存在本机，请重新加载。</Text><Pressable onPress={() => void load()}><Text style={styles.retry}>重新加载</Text></Pressable></View></SafeAreaView>;
+  if (loading) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><PageHeader title="地点详情" /><PageLoading /></SafeAreaView>;
+  if (loadError) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><PageHeader title="地点详情" /><LoadError title="地点详情暂时没有加载出来" onRetry={() => void load()} /></SafeAreaView>;
   if (!detail || !stats) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <View style={[styles.header, { borderBottomColor: readingTheme.border }]}><Pressable hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable><Text style={[styles.headerTitle, { color: readingTheme.text }]}>地点详情</Text><View style={styles.headerSpace} /></View>
-    <View style={styles.empty}><Text style={[styles.emptyTitle, { color: readingTheme.text }]}>没有找到这个地点</Text><Text style={[styles.emptyText, { color: readingTheme.secondary }]}>地点可能已被重命名或合并。</Text></View>
+    <PageHeader title="地点详情" />
+    <PageState title="没有找到这个地点" description="地点可能已被重命名或合并。" />
   </SafeAreaView>;
 
   return <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <View style={[styles.header, { borderBottomColor: readingTheme.border }]}>
-      <Pressable hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable>
-      <Text style={[styles.headerTitle, { color: readingTheme.text }]}>地点详情</Text>
-      <Pressable hitSlop={10} onPress={() => { setEditValue(detail.name); setEditing(true); }}><Text style={styles.edit}>整理</Text></Pressable>
-    </View>
+    <PageHeader title="地点详情" action={{ label: '整理', onPress: () => { setEditValue(detail.name); setEditing(true); } }} />
     <FlatList data={detail.entries} keyExtractor={(entry) => entry.id} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7} ListHeaderComponent={<>
       <View style={styles.hero}>
-        <View style={styles.nameRow}><Text style={[styles.name, { color: readingTheme.text }]}>{detail.name}</Text><Pressable accessibilityLabel={detail.favorite ? '取消收藏地点' : '收藏地点'} onPress={() => void toggleFavorite()} style={[styles.favorite, { backgroundColor: readingTheme.surface }]}><Text style={styles.favoriteText}>{detail.favorite ? '★ 已收藏' : '☆ 收藏'}</Text></Pressable></View>
+        <View style={styles.nameRow}><Text style={[styles.name, { color: readingTheme.text }]}>{detail.name}</Text><Pressable accessibilityLabel={detail.favorite ? '取消收藏地点' : '收藏地点'} onPress={() => void toggleFavorite()} style={[styles.favorite, { backgroundColor: readingTheme.surface }]}><Text style={[styles.favoriteText, { color: readingTheme.accent }]}>{detail.favorite ? '★ 已收藏' : '☆ 收藏'}</Text></Pressable></View>
         <Text selectable style={[styles.address, { color: readingTheme.secondary }]}>{detail.address || `${detail.latitude.toFixed(5)}, ${detail.longitude.toFixed(5)}`}</Text>
-        <Pressable onPress={() => setPickerVisible(true)} style={[styles.correctLocation, { backgroundColor: readingTheme.surface }]}><Text style={styles.correctLocationText}>⌖ 修正地点位置</Text><Text style={[styles.correctLocationHint, { color: readingTheme.secondary }]}>同步更新 {detail.entries.length} 条同名记录</Text></Pressable>
+        <Pressable onPress={() => setPickerVisible(true)} style={[styles.correctLocation, { backgroundColor: readingTheme.surface }]}><Text style={[styles.correctLocationText, { color: readingTheme.accent }]}>⌖ 修正地点位置</Text><Text style={[styles.correctLocationHint, { color: readingTheme.secondary }]}>同步更新 {detail.entries.length} 条同名记录</Text></Pressable>
       </View>
       <View style={[styles.stats, { backgroundColor: readingTheme.surface }]}>
-        <View style={styles.stat}><Text style={styles.statValue}>{stats.visits}</Text><Text style={[styles.statLabel, { color: readingTheme.secondary }]}>到访次数</Text></View>
-        <View style={styles.stat}><Text style={styles.statValue}>{stats.days}</Text><Text style={[styles.statLabel, { color: readingTheme.secondary }]}>到访天数</Text></View>
-        <View style={styles.stat}><Text style={styles.statValue}>{formatDay(stats.first)}</Text><Text style={[styles.statLabel, { color: readingTheme.secondary }]}>初次到访</Text></View>
-        <View style={styles.stat}><Text style={styles.statValue}>{formatDay(stats.latest)}</Text><Text style={[styles.statLabel, { color: readingTheme.secondary }]}>最近到访</Text></View>
+        <View style={styles.stat}><Text style={[styles.statValue, { color: readingTheme.accent }]}>{stats.visits}</Text><Text style={[styles.statLabel, { color: readingTheme.secondary }]}>到访次数</Text></View>
+        <View style={styles.stat}><Text style={[styles.statValue, { color: readingTheme.accent }]}>{stats.days}</Text><Text style={[styles.statLabel, { color: readingTheme.secondary }]}>到访天数</Text></View>
+        <View style={styles.stat}><Text style={[styles.statValue, { color: readingTheme.accent }]}>{formatDay(stats.first)}</Text><Text style={[styles.statLabel, { color: readingTheme.secondary }]}>初次到访</Text></View>
+        <View style={styles.stat}><Text style={[styles.statValue, { color: readingTheme.accent }]}>{formatDay(stats.latest)}</Text><Text style={[styles.statLabel, { color: readingTheme.secondary }]}>最近到访</Text></View>
       </View>
 
       {mediaCount ? <View style={styles.section}>
@@ -145,7 +144,7 @@ export default function LocationDetailScreen() {
       <View style={styles.section}>
         <View style={styles.sectionHeading}><Text style={[styles.sectionTitle, { color: readingTheme.text }]}>在这里留下的时光</Text><Text style={[styles.sectionCount, { color: readingTheme.secondary }]}>{detail.entries.length} 条</Text></View>
       </View>
-    </>} renderItem={({ item: entry }) => <View style={[styles.entries, { borderColor: readingTheme.border }]}><Pressable onPress={() => router.push({ pathname: '/entry/[id]', params: { id: entry.id } })} style={styles.entry}><View style={styles.timeline}><Text style={styles.dot}>•</Text><Text style={styles.date}>{formatDay(entry.occurredAt)}</Text></View><Text numberOfLines={3} style={[styles.content, { color: readingBodyStyle.color, fontFamily: readingFontFamily, lineHeight: 21 * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing }]}>{entry.content || '一条没有文字的记录'}</Text><Text style={styles.arrow}>›</Text></Pressable></View>} />
+    </>} renderItem={({ item: entry }) => <View style={[styles.entries, { borderColor: readingTheme.border }]}><Pressable onPress={() => router.push({ pathname: '/entry/[id]', params: { id: entry.id } })} style={styles.entry}><View style={styles.timeline}><Text style={[styles.dot, { color: readingTheme.accent }]}>•</Text><Text style={[styles.date, { color: readingTheme.accent }]}>{formatDay(entry.occurredAt)}</Text></View><Text numberOfLines={3} style={[styles.content, { color: readingBodyStyle.color, fontFamily: readingFontFamily, lineHeight: 21 * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing }]}>{entry.content || '一条没有文字的记录'}</Text><Text style={[styles.arrow, { color: readingTheme.accent }]}>›</Text></Pressable></View>} />
 
     <Modal visible={editing} transparent animationType="fade" onRequestClose={() => setEditing(false)}>
       <Pressable onPress={() => setEditing(false)} style={styles.overlay}>
@@ -163,9 +162,7 @@ export default function LocationDetailScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 }, loader: { marginTop: 120 },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth },
-  back: { color: colors.primary, fontSize: 13 }, headerTitle: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, headerSpace: { width: 42 }, edit: { color: colors.primary, fontSize: 12, fontWeight: '700' },
+  safe: { flex: 1 },
   scroll: { paddingBottom: spacing.xxxl }, hero: { paddingHorizontal: spacing.xl, paddingTop: spacing.xxl, paddingBottom: spacing.lg },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md }, name: { flex: 1, fontFamily: fonts.serif, fontSize: 24, lineHeight: 34, fontWeight: '600' }, address: { marginTop: spacing.xs, fontSize: 11, lineHeight: 18 },
   favorite: { paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radii.pill }, favoriteText: { color: colors.primary, fontSize: 10, fontWeight: '700' },
@@ -179,7 +176,6 @@ const styles = StyleSheet.create({
   entry: { minHeight: 86, justifyContent: 'center', paddingVertical: spacing.md, paddingRight: spacing.xl },
   timeline: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs }, dot: { color: colors.primary, fontSize: 15 }, date: { color: colors.primary, fontSize: 10, fontWeight: '700' },
   content: { marginTop: spacing.xs, fontSize: 14, lineHeight: 22 }, arrow: { position: 'absolute', right: 0, color: colors.primary, fontSize: 19 },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xxl }, emptyTitle: { fontFamily: fonts.serif, fontSize: 18, textAlign: 'center' }, emptyText: { marginTop: spacing.sm, fontSize: 11, textAlign: 'center' }, retry: { marginTop: spacing.lg, color: colors.primary, fontSize: 12, fontWeight: '700' },
   overlay: { flex: 1, justifyContent: 'center', padding: spacing.xl, backgroundColor: '#00000055' }, editor: { padding: spacing.xl, borderRadius: radii.lg },
   editorTitle: { fontFamily: fonts.serif, fontSize: 18, fontWeight: '600' }, input: { height: 46, marginTop: spacing.lg, paddingHorizontal: spacing.md, borderRadius: radii.md, fontSize: 14 },
   hint: { marginTop: spacing.sm, fontSize: 10, lineHeight: 17 }, actions: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: spacing.xl, marginTop: spacing.xl },

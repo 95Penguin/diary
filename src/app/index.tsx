@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, FlatList, InteractionManager, Modal, PanResponder, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, FlatList, InteractionManager, PanResponder, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import { SymbolView } from 'expo-symbols';
 import * as SplashScreen from 'expo-splash-screen';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -37,7 +38,9 @@ import {
 } from '@/database/journal-repository';
 import type { Entry } from '@/domain/journal';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
-import { dateKey, groupLabel, weekdayLabel } from '@/utils/date';
+import { useLocalDay } from '@/hooks/use-local-day';
+import { groupLabel, weekdayLabel } from '@/utils/date';
+import { activeEntryFilters } from '@/utils/entry-filter-labels';
 import { lunarDayLabel } from '@/utils/lunar';
 import { cleanupUnusedJournalMedia, deleteJournalImage } from '@/utils/image-storage';
 import { useAppPreferences } from '@/preferences/app-preferences';
@@ -50,11 +53,13 @@ import { appendOlderWindow, prependNewerWindow } from '@/utils/timeline-window';
 export default function HomeScreen() {
   const db = useSQLiteContext();
   const { preferences, readingTheme } = useAppPreferences();
-  const todayKey = dateKey(new Date().toISOString());
+  const todayKey = useLocalDay();
   const [refreshKey, setRefreshKey] = useState(0);
   const [view, setView] = useState<HomeView>('timeline');
   const [timelineScrollRequest, setTimelineScrollRequest] = useState(0);
-  const [selectedDate, setSelectedDate] = useState(todayKey);
+  const [pinnedDate, setPinnedDate] = useState<string | null>(null);
+  const selectedDate = pinnedDate ?? todayKey;
+  const setSelectedDate = useCallback((date: string) => setPinnedDate(date === todayKey ? null : date), [todayKey]);
   const [actionEntry, setActionEntry] = useState<Entry | null>(null);
   const [draftCount, setDraftCount] = useState(0);
   const [drawerVisible, setDrawerVisible] = useState(false);
@@ -64,15 +69,18 @@ export default function HomeScreen() {
   const [entryRefresh, setEntryRefresh] = useState<{ id: string; revision: number } | null>(null);
   const draftRevision = useJournalDataRevision(['drafts']);
 
-  const refresh = useCallback(async () => {
+  const entriesRevision = useJournalDataRevision(['entries']);
+  const appliedRevision = useRef(-1);
+  useFocusEffect(useCallback(() => {
     const returningEntryId = pendingDetailEntryId.current;
     pendingDetailEntryId.current = null;
+    if (appliedRevision.current === entriesRevision) return;
+    appliedRevision.current = entriesRevision;
     if (returningEntryId) {
       setEntryRefresh((current) => ({ id: returningEntryId, revision: (current?.revision ?? 0) + 1 }));
     } else {
       setRefreshKey((value) => value + 1);
     }
-    void getDraftCount(db).then(setDraftCount);
     if (!cleanupStarted.current) {
       cleanupStarted.current = true;
       InteractionManager.runAfterInteractions(() => {
@@ -87,14 +95,13 @@ export default function HomeScreen() {
           .catch(() => { /* Cleanup is best-effort and must not block the timeline. */ });
       });
     }
-  }, [db]);
+  }, [db, entriesRevision]));
 
-  useFocusEffect(useCallback(() => {
-    void refresh();
-  }, [refresh]));
   useEffect(() => {
-    if (!draftRevision) return;
-    void getDraftCount(db).then(setDraftCount);
+    let active = true;
+    void getDraftCount(db).then((count) => { if (active) setDraftCount(count); })
+      .catch((error) => void recordAppError('home.draft-count', error));
+    return () => { active = false; };
   }, [db, draftRevision]);
   useEffect(() => {
     let active = true;
@@ -122,7 +129,6 @@ export default function HomeScreen() {
     if (!actionEntry) return;
     try {
       await deleteEntry(db, actionEntry.id);
-      setRefreshKey((value) => value + 1);
       setActionEntry(null);
     } catch { await showAppDialog({ title: '移入失败', message: '记录暂时无法移入回收站，请稍后重试。' }); }
   }
@@ -131,18 +137,18 @@ export default function HomeScreen() {
     <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
       <View style={styles.header}>
         <View style={styles.headerLeft}>
-          <IconButton accessibilityLabel="打开功能菜单" onPress={() => setDrawerVisible(true)} style={{ backgroundColor: readingTheme.surface }}><SymbolView name={{ ios: 'line.3.horizontal', android: 'menu', web: 'menu' }} size={19} tintColor={colors.primary} /></IconButton>
-          <Text numberOfLines={1} style={[styles.headerSignature, { color: readingTheme.text }]}>{preferences.signature.trim() || '我的日迹'}</Text>
+          <IconButton accessibilityLabel="打开功能菜单" onPress={() => setDrawerVisible(true)} style={{ backgroundColor: readingTheme.surface }}><SymbolView name={{ ios: 'line.3.horizontal', android: 'menu', web: 'menu' }} size={19} tintColor={readingTheme.accent} /></IconButton>
+          <Text numberOfLines={1} onLongPress={preferences.signature.trim() ? () => void showAppDialog({ title: '个性签名', message: preferences.signature.trim() }) : undefined} style={[styles.headerSignature, { color: readingTheme.text }]}>{preferences.signature.trim() || '我的日迹'}</Text>
         </View>
         <View style={styles.headerActions}>
-          <IconButton accessibilityLabel="睡眠记录" onPress={() => router.push('/sleep-log' as Href)} style={{ backgroundColor: readingTheme.surface }}><SymbolView name={{ ios: 'moon.zzz', android: 'bedtime', web: 'bedtime' }} size={19} tintColor={colors.primary} /></IconButton>
-          <IconButton accessibilityLabel="搜索" onPress={() => router.push('/search')} style={{ backgroundColor: readingTheme.surface }}><SymbolView name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }} size={19} tintColor={colors.primary} /></IconButton>
+          <IconButton accessibilityLabel="睡眠记录" onPress={() => router.push('/sleep-log' as Href)} style={{ backgroundColor: readingTheme.surface }}><SymbolView name={{ ios: 'moon.zzz', android: 'bedtime', web: 'bedtime' }} size={19} tintColor={readingTheme.accent} /></IconButton>
+          <IconButton accessibilityLabel="搜索" onPress={() => router.push('/search')} style={{ backgroundColor: readingTheme.surface }}><SymbolView name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }} size={19} tintColor={readingTheme.accent} /></IconButton>
         </View>
       </View>
 
       <View style={styles.content}>
-        <View accessibilityElementsHidden={view !== 'timeline'} importantForAccessibility={view === 'timeline' ? 'auto' : 'no-hide-descendants'} pointerEvents={view === 'timeline' ? 'auto' : 'none'} style={[styles.viewPane, view !== 'timeline' && styles.hiddenPane]}><Timeline refreshKey={refreshKey} entryRefresh={entryRefresh} scrollRequest={timelineScrollRequest} onOpen={openEntry} onLongPress={openEntryActions} /></View>
-        <View accessibilityElementsHidden={view !== 'calendar'} importantForAccessibility={view === 'calendar' ? 'auto' : 'no-hide-descendants'} pointerEvents={view === 'calendar' ? 'auto' : 'none'} style={[styles.viewPane, view !== 'calendar' && styles.hiddenPane]}><CalendarView refreshKey={refreshKey} entryRefresh={entryRefresh} selected={selectedDate} onSelect={setSelectedDate} onOpen={openEntry} onLongPress={openEntryActions} /></View>
+        <View accessibilityElementsHidden={view !== 'timeline'} importantForAccessibility={view === 'timeline' ? 'auto' : 'no-hide-descendants'} pointerEvents={view === 'timeline' ? 'auto' : 'none'} style={[styles.viewPane, view !== 'timeline' && styles.hiddenPane]}><Timeline todayKey={todayKey} refreshKey={refreshKey} entryRefresh={entryRefresh} scrollRequest={timelineScrollRequest} onOpen={openEntry} onLongPress={openEntryActions} /></View>
+        <View accessibilityElementsHidden={view !== 'calendar'} importantForAccessibility={view === 'calendar' ? 'auto' : 'no-hide-descendants'} pointerEvents={view === 'calendar' ? 'auto' : 'none'} style={[styles.viewPane, view !== 'calendar' && styles.hiddenPane]}><CalendarView todayKey={todayKey} refreshKey={refreshKey + (entryRefresh?.revision ?? 0)} selected={selectedDate} onSelect={setSelectedDate} onOpen={openEntry} onLongPress={openEntryActions} /></View>
       </View>
 
       {quickHintVisible ? <Pressable accessibilityRole="button" accessibilityLabel="知道了" onPress={dismissQuickHint} style={[styles.quickHint, { backgroundColor: readingTheme.surface }]}><Text style={[styles.quickHintText, { color: readingTheme.secondary }]}>长按“＋”可以直接进入快速记录</Text><Text style={styles.quickHintClose}>知道了</Text></Pressable> : null}
@@ -152,7 +158,7 @@ export default function HomeScreen() {
       }} onCompose={() => {
         if (view === 'calendar') router.push({ pathname: '/compose', params: { date: selectedDate } });
         else router.push('/compose');
-      }} onQuickCompose={() => router.push({ pathname: '/compose', params: { quick: '1' } })} />
+      }} onQuickCompose={() => router.push({ pathname: '/compose', params: { quick: '1', ...(view === 'calendar' ? { date: selectedDate } : {}) } })} />
       <EntryActionModal visible={Boolean(actionEntry)} onClose={() => setActionEntry(null)} onEdit={() => { if (!actionEntry) return; const entryId = actionEntry.id; setActionEntry(null); router.push({ pathname: '/compose', params: { id: entryId } }); }} onDelete={deleteSelectedEntry} />
       <FunctionDrawer visible={drawerVisible} draftCount={draftCount} onClose={() => setDrawerVisible(false)} onNavigate={(route) => router.push(route)} />
     </SafeAreaView>
@@ -162,7 +168,7 @@ export default function HomeScreen() {
 const PAGE_SIZE = 30;
 const TIMELINE_MEMORY_WINDOW = PAGE_SIZE * 6;
 
-function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress }: { refreshKey: number; entryRefresh: { id: string; revision: number } | null; scrollRequest: number; onOpen: (entry: Entry) => void; onLongPress: (entry: Entry) => void }) {
+function Timeline({ todayKey, refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress }: { todayKey: string; refreshKey: number; entryRefresh: { id: string; revision: number } | null; scrollRequest: number; onOpen: (entry: Entry) => void; onLongPress: (entry: Entry) => void }) {
   const db = useSQLiteContext();
   const { readingTheme } = useAppPreferences();
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -170,6 +176,7 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
   const [loading, setLoading] = useState(true);
   const [showInitialLoader, setShowInitialLoader] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [pageError, setPageError] = useState<'older' | 'newer' | null>(null);
   const [loadingNewer, setLoadingNewer] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -195,10 +202,11 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
   const [highlightedEntryId, setHighlightedEntryId] = useState<string | null>(null);
   const [jumpNotice, setJumpNotice] = useState<string | null>(null);
   const pendingJumpRef = useRef(false);
-  const visibleEntryIdRef = useRef<string | null>(null);
   const visibleEntryDateRef = useRef<string | null>(null);
-  const restoreEntryIdRef = useRef<string | null>(null);
-  const activeFilterCount = Object.values(filters).filter(Boolean).length;
+  const relativeDay = filters.time && !filters.time.startsWith('range:') ? todayKey : null;
+  const filterLabels = activeEntryFilters(filters).map((item) => item.label);
+  const activeFilterCount = filterLabels.length;
+  const filterSummary = filterLabels.join(' · ');
 
   const loadFirstPage = useCallback(async () => {
     const currentRequest = ++requestId.current;
@@ -206,6 +214,7 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
       const page = await listEntryPage(db, { limit: PAGE_SIZE, filters, cursor: jumpStartCursor });
       if (currentRequest !== requestId.current) return;
       setLoadError(false);
+      setPageError(null);
       setEntries(page.entries);
       setCursor(page.nextCursor);
       setHasMore(Boolean(page.nextCursor));
@@ -230,6 +239,8 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
     } finally {
       if (currentRequest === requestId.current) {
         setLoading(false);
+        setLoadingMore(false);
+        setLoadingNewer(false);
         void SplashScreen.hideAsync();
       }
     }
@@ -239,7 +250,7 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
     if (refreshKey <= 0) return;
     const timer = setTimeout(() => void loadFirstPage(), 0);
     return () => clearTimeout(timer);
-  }, [loadFirstPage, refreshKey]);
+  }, [loadFirstPage, refreshKey, relativeDay]);
 
   useEffect(() => {
     if (!loading || entries.length) return;
@@ -250,7 +261,7 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
   useEffect(() => {
     if (!entryRefresh) return;
     let active = true;
-    void getEntry(db, entryRefresh.id).then((updated) => {
+    void getEntry(db, entryRefresh.id, filters).then((updated) => {
       if (!active) return;
       setEntries((current) => {
         const existingIndex = current.findIndex((item) => item.id === entryRefresh.id);
@@ -263,11 +274,12 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
       });
     }).catch(() => { /* Keep the existing card when a detail refresh fails. */ });
     return () => { active = false; };
-  }, [db, entryRefresh]);
+  }, [db, entryRefresh, filters]);
 
   const loadMore = useCallback(async () => {
     if (!hasMore || !cursor || loading || loadingMore) return;
     const currentRequest = requestId.current;
+    setPageError(null);
     setLoadingMore(true);
     try {
       const page = await listEntryPage(db, {
@@ -288,6 +300,8 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
       });
       setCursor(page.nextCursor);
       setHasMore(Boolean(page.nextCursor));
+    } catch {
+      if (currentRequest === requestId.current) setPageError('older');
     } finally {
       if (currentRequest === requestId.current) setLoadingMore(false);
     }
@@ -296,6 +310,7 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
   const loadNewer = useCallback(async () => {
     if (!hasNewer || !newerCursor || loading || loadingNewer) return;
     const currentRequest = requestId.current;
+    setPageError(null);
     setLoadingNewer(true);
     try {
       const page = await listNewerEntryPage(db, { limit: PAGE_SIZE, cursor: newerCursor, filters });
@@ -312,19 +327,22 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
       const first = page.entries[0];
       setNewerCursor(page.nextCursor ?? (first ? entryCursor(first) : newerCursor));
       setHasNewer(Boolean(page.nextCursor));
+    } catch {
+      if (currentRequest === requestId.current) setPageError('newer');
     } finally { if (currentRequest === requestId.current) setLoadingNewer(false); }
   }, [db, filters, hasNewer, loading, loadingNewer, newerCursor]);
 
   const groups = useMemo(() => {
+    const today = new Date(todayKey + 'T12:00:00');
     const result: { label: string; weekday: string; data: Entry[] }[] = [];
     for (const entry of entries) {
-      const label = groupLabel(entry.occurredAt);
+      const label = groupLabel(entry.occurredAt, today);
       const previous = result.at(-1);
       if (previous?.label === label) previous.data.push(entry);
       else result.push({ label, weekday: weekdayLabel(entry.occurredAt), data: [entry] });
     }
     return result;
-  }, [entries]);
+  }, [entries, todayKey]);
 
   const years = useMemo(() => [...new Set(monthIndex.map((item) => Number(item.key.slice(0, 4))))].sort((left, right) => left - right), [monthIndex]);
   const pickerMonths = useMemo(() => Array.from({ length: 12 }, (_, index) => index + 1), []);
@@ -332,7 +350,7 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
   const viewabilityConfig = useMemo(() => ({ itemVisiblePercentThreshold: 20 }), []);
   const onViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: { item: Entry }[] }) => {
     const first = viewableItems.find((item) => item.item?.occurredAt)?.item;
-    if (first) { visibleEntryIdRef.current = first.id; visibleEntryDateRef.current = first.occurredAt; setVisibleMonth(monthKey(first.occurredAt)); }
+    if (first) { visibleEntryDateRef.current = first.occurredAt; setVisibleMonth(monthKey(first.occurredAt)); }
   }, []);
 
   useEffect(() => {
@@ -343,20 +361,6 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
       .catch(() => { if (active) setPickerDayCount(0); });
     return () => { active = false; };
   }, [db, filters, pickerDay, pickerMonth, pickerYear, timeIndexVisible]);
-
-  const openTimelineEntry = useCallback((entry: Entry) => {
-    restoreEntryIdRef.current = visibleEntryIdRef.current ?? entry.id;
-    onOpen(entry);
-  }, [onOpen]);
-
-  useEffect(() => {
-    if (!entryRefresh || !restoreEntryIdRef.current) return;
-    const id = restoreEntryIdRef.current;
-    const sectionIndex = groups.findIndex((section) => section.data.some((entry) => entry.id === id));
-    if (sectionIndex < 0) return;
-    const itemIndex = groups[sectionIndex].data.findIndex((entry) => entry.id === id);
-    requestAnimationFrame(() => listRef.current?.scrollToLocation({ sectionIndex, itemIndex, animated: false, viewOffset: 0 }));
-  }, [entryRefresh, groups]);
 
   async function openTimeIndex(initialDate?: string) {
     try {
@@ -428,12 +432,14 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
     else requestAnimationFrame(() => listRef.current?.scrollToLocation({ sectionIndex: 0, itemIndex: 0, animated: true, viewOffset: 0 }));
   }
 
+  const handledScrollRequest = useRef(0);
   useEffect(() => {
-    if (!scrollRequest || !groups.length) return;
+    if (handledScrollRequest.current === scrollRequest || !groups.length) return;
+    handledScrollRequest.current = scrollRequest;
     listRef.current?.scrollToLocation({ sectionIndex: 0, itemIndex: 0, animated: true, viewOffset: 0 });
   }, [groups.length, scrollRequest]);
 
-  if (loading && !entries.length) return showInitialLoader ? <ActivityIndicator style={styles.loader} color={colors.primary} /> : <View />;
+  if (loading && !entries.length) return showInitialLoader ? <ActivityIndicator style={styles.loader} color={readingTheme.accent} /> : <View />;
   if (loadError && !entries.length) return <View style={styles.loadFailure}><Text style={[styles.loadFailureTitle, { color: readingTheme.text }]}>时间轴暂时没有加载出来</Text><Text style={[styles.loadFailureText, { color: readingTheme.secondary }]}>记录仍保存在本机，可以重新读取。</Text><Pressable onPress={() => void loadFirstPage()} style={styles.retryButton}><Text style={styles.retryButtonText}>重新读取</Text></Pressable></View>;
   function openFilterPicker() {
     setFilterPickerVisible(true);
@@ -455,13 +461,13 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
   return <View style={styles.timelineContainer}>
     {loadError && entries.length ? <Pressable onPress={() => void loadFirstPage()} style={styles.refreshFailure}><Text style={styles.refreshFailureText}>暂时无法刷新，正在显示上次内容　重试</Text></Pressable> : null}
     {jumpNotice ? <View pointerEvents="none" style={styles.timelineNotice}><Text style={styles.timelineNoticeText}>{jumpNotice}</Text></View> : null}
-    <View style={styles.timelineTools}><CompactPillButton accessibilityLabel={activeFilterCount ? `筛选，已选择 ${activeFilterCount} 项` : '筛选'} onPress={openFilterPicker} style={[styles.filterMenuButton, { backgroundColor: activeFilterCount ? colors.primary : readingTheme.surface }]}><Text style={[styles.filterMenuText, Boolean(activeFilterCount) && styles.filterMenuTextActive]}>{activeFilterCount ? `筛选 ${activeFilterCount}` : '筛选'}</Text><View style={[styles.filterChevron, Boolean(activeFilterCount) && styles.filterChevronActive, filterPickerVisible && styles.filterChevronOpen]} /></CompactPillButton><View style={styles.timelineToolSpacer} /><CompactPillButton accessibilityLabel="打开回忆" onPress={() => router.push('/memories' as Href)} style={[styles.memoryShortcut, { backgroundColor: readingTheme.surface }]}><Text style={styles.memoryShortcutText}>✦ 回忆</Text></CompactPillButton></View>
+    <View style={styles.timelineTools}><CompactPillButton accessibilityLabel={activeFilterCount ? '筛选，' + filterSummary : '筛选'} onPress={openFilterPicker} style={[styles.filterMenuButton, { backgroundColor: activeFilterCount ? colors.primary : readingTheme.surface }]}><Text numberOfLines={1} style={[styles.filterMenuText, { color: readingTheme.accent }, Boolean(activeFilterCount) && styles.filterMenuTextActive]}>{filterSummary || '筛选'}</Text><View style={[styles.filterChevron, { borderColor: readingTheme.accent }, Boolean(activeFilterCount) && styles.filterChevronActive, filterPickerVisible && styles.filterChevronOpen]} /></CompactPillButton><View style={styles.timelineToolSpacer} /><CompactPillButton accessibilityLabel="打开回忆" onPress={() => router.push('/memories' as Href)} style={[styles.memoryShortcut, { backgroundColor: readingTheme.surface }]}><Text style={[styles.memoryShortcutText, { color: readingTheme.accent }]}>✦ 回忆</Text></CompactPillButton></View>
     <SectionList
       ref={listRef}
       sections={groups}
       keyExtractor={(entry) => entry.id}
       renderSectionHeader={({ section }) => <Pressable accessibilityLabel={`${section.label}，${section.weekday}，点击选择其他日期`} accessibilityRole="button" onPress={() => void openTimeIndex(section.data[0]?.occurredAt)} style={({ pressed }) => [styles.dayHeader, { backgroundColor: readingTheme.background }, pressed && styles.dayHeaderPressed]}><Text style={[styles.dayTitle, { color: readingTheme.text }]}>{section.label}</Text><Text style={[styles.weekday, { color: readingTheme.secondary }]}>{section.weekday}</Text></Pressable>}
-      renderItem={({ item }) => <EntryCard entry={item} highlighted={item.id === highlightedEntryId} onPress={() => openTimelineEntry(item)} onLongPress={() => onLongPress(item)} />}
+      renderItem={({ item }) => <EntryCard entry={item} highlighted={item.id === highlightedEntryId} onPress={() => onOpen(item)} onLongPress={() => onLongPress(item)} />}
       ListEmptyComponent={<EmptyState title={!activeFilterCount ? '从此刻开始' : '没有相关记录'} description={!activeFilterCount ? '写下第一条记录，把日子慢慢收好。' : '减少一个筛选条件试试。'} />}
       contentContainerStyle={styles.timeline}
       showsVerticalScrollIndicator={false}
@@ -471,14 +477,15 @@ function Timeline({ refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress
       updateCellsBatchingPeriod={50}
       windowSize={7}
       removeClippedSubviews={Platform.OS === 'android'}
-      onEndReached={() => { void loadMore(); }}
+      onEndReached={() => { if (!pageError) void loadMore(); }}
       onEndReachedThreshold={0.6}
       refreshing={loadingNewer}
       onRefresh={() => { if (hasNewer) void loadNewer(); }}
       onViewableItemsChanged={onViewableItemsChanged}
       viewabilityConfig={viewabilityConfig}
       maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-      ListFooterComponent={loadingMore ? <ActivityIndicator style={styles.pageLoader} color={colors.primary} /> : null}
+      ListHeaderComponent={pageError === 'newer' ? <Pressable onPress={() => void loadNewer()} style={styles.refreshFailure}><Text style={{ color: readingTheme.accent }}>新记录加载失败，点按重试</Text></Pressable> : null}
+      ListFooterComponent={pageError === 'older' ? <Pressable onPress={() => void loadMore()} style={styles.refreshFailure}><Text style={{ color: readingTheme.accent }}>更早记录加载失败，点按重试</Text></Pressable> : loadingMore ? <ActivityIndicator style={styles.pageLoader} color={readingTheme.accent} /> : null}
     />
     {historyMode ? <Pressable accessibilityLabel="回到最新记录" onPress={jumpToToday} style={[styles.backToLatest, { backgroundColor: readingTheme.surface }]}><Text style={styles.backToLatestText}>↑ 回到最新</Text></Pressable> : null}
     {filterPickerVisible ? <TimelineFilterSheet filters={filters} onClose={() => setFilterPickerVisible(false)} onApply={applyFilterSelection} /> : null}
@@ -509,14 +516,16 @@ function sameEntryFilters(left: EntryListFilters, right: EntryListFilters) {
     && left.location === right.location
     && left.tag === right.tag
     && left.mood === right.mood
-    && left.weather === right.weather;
+    && left.weather === right.weather
+    && left.favorite === right.favorite
+    && left.media === right.media
+    && left.followUp === right.followUp;
 }
 
-function CalendarViewComponent({ refreshKey, entryRefresh, selected, onSelect, onOpen, onLongPress }: { refreshKey: number; entryRefresh: { id: string; revision: number } | null; selected: string; onSelect: (date: string) => void; onOpen: (entry: Entry) => void; onLongPress: (entry: Entry) => void }) {
+function CalendarViewComponent({ todayKey, refreshKey, selected, onSelect, onOpen, onLongPress }: { todayKey: string; refreshKey: number; selected: string; onSelect: (date: string) => void; onOpen: (entry: Entry) => void; onLongPress: (entry: Entry) => void }) {
   const db = useSQLiteContext();
   const { readingTheme } = useAppPreferences();
-  const now = useMemo(() => new Date(), []);
-  const [monthOffset, setMonthOffset] = useState(0);
+  const now = useMemo(() => new Date(todayKey + 'T12:00:00'), [todayKey]);
   const [calendarWidth, setCalendarWidth] = useState(0);
   const [calendarOrder, setCalendarOrder] = useState<'asc' | 'desc'>('asc');
   const [monthPickerVisible, setMonthPickerVisible] = useState(false);
@@ -532,19 +541,24 @@ function CalendarViewComponent({ refreshKey, entryRefresh, selected, onSelect, o
   const [monthDirection, setMonthDirection] = useState(1);
   const monthTransitionReady = useRef(false);
   useEffect(() => { void getCalendarOrder(db).then(setCalendarOrder); }, [db]);
-  const month = useMemo(() => new Date(now.getFullYear(), now.getMonth() + monthOffset, 1), [monthOffset, now]);
+  const selectedMonth = selected.slice(0, 7);
+  const month = useMemo(() => new Date(selectedMonth + '-01T12:00:00'), [selectedMonth]);
   const year = month.getFullYear(); const monthIndex = month.getMonth();
   useEffect(() => {
     if (!monthTransitionReady.current) { monthTransitionReady.current = true; return; }
     monthTransition.stopAnimation();
     monthTransition.setValue(0);
     Animated.timing(monthTransition, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-  }, [monthOffset, monthTransition]);
+  }, [selectedMonth, monthTransition]);
   useEffect(() => {
     if (refreshKey === 0) return;
     const start = new Date(year, monthIndex, 1);
     const end = new Date(year, monthIndex + 1, 1);
-    void listCalendarMonthCounts(db, start.toISOString(), end.toISOString()).then((counts) => { setMonthCounts(counts); setMonthLoadError(false); }).catch(() => setMonthLoadError(true));
+    let active = true;
+    void listCalendarMonthCounts(db, start.toISOString(), end.toISOString()).then((counts) => {
+      if (active) { setMonthCounts(counts); setMonthLoadError(false); }
+    }).catch(() => { if (active) setMonthLoadError(true); });
+    return () => { active = false; };
   }, [calendarRetry, db, monthIndex, refreshKey, year]);
   useEffect(() => {
     if (refreshKey === 0) return;
@@ -558,20 +572,6 @@ function CalendarViewComponent({ refreshKey, entryRefresh, selected, onSelect, o
     }).catch(() => { if (active) setDateLoadError(true); });
     return () => { active = false; };
   }, [calendarRetry, db, refreshKey, selected]);
-  useEffect(() => {
-    if (!entryRefresh) return;
-    let active = true;
-    void getEntry(db, entryRefresh.id).then((updated) => {
-      if (!active) return;
-      setSelectedEntries((current) => {
-        if (!current.some((item) => item.id === entryRefresh.id)) return current;
-        return updated && dateKey(updated.occurredAt) === selected
-          ? current.map((item) => item.id === entryRefresh.id ? updated : item)
-          : current.filter((item) => item.id !== entryRefresh.id);
-      });
-    }).catch(() => { /* Keep the existing card when a detail refresh fails. */ });
-    return () => { active = false; };
-  }, [db, entryRefresh, selected]);
   const cells = useMemo(() => {
     const firstWeekday = (month.getDay() + 6) % 7;
     const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
@@ -588,19 +588,16 @@ function CalendarViewComponent({ refreshKey, entryRefresh, selected, onSelect, o
     [calendarOrder, selectedEntries],
   );
   const dateLoading = loadedDate !== selected;
-  const awayFromToday = monthOffset !== 0 || selected !== dateKey(now.toISOString());
+  const awayFromToday = selected !== todayKey;
 
   const changeMonth = useCallback((delta: number) => {
     setMonthDirection(delta < 0 ? -1 : 1);
-    const nextOffset = monthOffset + delta;
-    const nextMonth = new Date(now.getFullYear(), now.getMonth() + nextOffset, 1);
-    setMonthOffset(nextOffset);
+    const nextMonth = new Date(year, monthIndex + delta, 1);
     onSelect(`${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}-01`);
-  }, [monthOffset, now, onSelect]);
+  }, [year, monthIndex, onSelect]);
 
   function jumpToMonth(targetYear: number, targetMonth: number) {
     setMonthDirection((targetYear - year) * 12 + targetMonth - monthIndex < 0 ? -1 : 1);
-    setMonthOffset((targetYear - now.getFullYear()) * 12 + targetMonth - now.getMonth());
     onSelect(`${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-01`);
     setMonthPickerVisible(false);
   }
@@ -631,7 +628,7 @@ function CalendarViewComponent({ refreshKey, entryRefresh, selected, onSelect, o
 
   const calendarHeader = <><View style={styles.monthHeader}>
       <Pressable accessibilityLabel="上个月" onPress={() => changeMonth(-1)} style={[styles.monthButton, { backgroundColor: readingTheme.surface }]}><View style={[styles.monthArrow, styles.monthArrowLeft, { borderColor: readingTheme.text }]} /></Pressable>
-      <View style={styles.monthCenter}><Pressable accessibilityLabel={`选择年月，当前 ${year} 年 ${monthIndex + 1} 月`} onPress={() => { setPickerYear(year); setMonthPickerVisible(true); }} style={styles.monthTitleButton}><Text style={[styles.monthTitle, { color: readingTheme.text }]}>{year} 年 {monthIndex + 1} 月</Text></Pressable>{awayFromToday ? <Pressable accessibilityLabel="回到今天" onPress={() => { setMonthOffset(0); onSelect(dateKey(now.toISOString())); }} style={[styles.todayButton, { backgroundColor: readingTheme.surface }]}><Text style={styles.todayText}>今天</Text></Pressable> : null}</View>
+      <View style={styles.monthCenter}><Pressable accessibilityLabel={`选择年月，当前 ${year} 年 ${monthIndex + 1} 月`} onPress={() => { setPickerYear(year); setMonthPickerVisible(true); }} style={styles.monthTitleButton}><Text style={[styles.monthTitle, { color: readingTheme.text }]}>{year} 年 {monthIndex + 1} 月</Text></Pressable>{awayFromToday ? <Pressable accessibilityLabel="回到今天" onPress={() => { onSelect(todayKey); }} style={[styles.todayButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.todayText, { color: readingTheme.accent }]}>今天</Text></Pressable> : null}</View>
       <Pressable accessibilityLabel="下个月" onPress={() => changeMonth(1)} style={[styles.monthButton, { backgroundColor: readingTheme.surface }]}><View style={[styles.monthArrow, styles.monthArrowRight, { borderColor: readingTheme.text }]} /></Pressable>
     </View>
     {monthLoadError ? <Pressable onPress={() => setCalendarRetry((value) => value + 1)} style={styles.calendarFailure}><Text style={styles.calendarFailureText}>月份标记暂时无法刷新　重试</Text></Pressable> : null}
@@ -649,7 +646,7 @@ function CalendarViewComponent({ refreshKey, entryRefresh, selected, onSelect, o
     </Animated.View>
     <View style={[styles.selectedHeader, { borderTopColor: readingTheme.border }]}> 
       <Text style={[styles.selectedCount, { color: readingTheme.secondary }]}>{dateLoading ? '读取中…' : `${orderedSelectedEntries.length} 条记录`}</Text>
-      {orderedSelectedEntries.length > 1 ? <Pressable accessibilityLabel={`当前${calendarOrder === 'asc' ? '正序' : '倒序'}，点击切换`} hitSlop={8} onPress={toggleCalendarOrder} style={[styles.calendarOrderButton, { backgroundColor: readingTheme.surface }]}><Text style={styles.calendarOrderText}>{calendarOrder === 'asc' ? '正序' : '倒序'}</Text><View style={styles.calendarOrderChevron} /></Pressable> : null}
+      {orderedSelectedEntries.length > 1 ? <Pressable accessibilityLabel={`当前${calendarOrder === 'asc' ? '正序' : '倒序'}，点击切换`} hitSlop={8} onPress={toggleCalendarOrder} style={[styles.calendarOrderButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.calendarOrderText, { color: readingTheme.accent }]}>{calendarOrder === 'asc' ? '正序' : '倒序'}</Text><View style={styles.calendarOrderChevron} /></Pressable> : null}
     </View>{dateLoadError ? <Pressable onPress={() => setCalendarRetry((value) => value + 1)} style={styles.calendarFailure}><Text style={styles.calendarFailureText}>这一天暂时没有加载出来，正在保留上次内容　重试</Text></Pressable> : null}</>;
 
   return <><FlatList
@@ -657,7 +654,7 @@ function CalendarViewComponent({ refreshKey, entryRefresh, selected, onSelect, o
     keyExtractor={(entry) => entry.id}
     renderItem={({ item }) => <EntryCard entry={item} onPress={() => onOpen(item)} onLongPress={() => onLongPress(item)} />}
     ListHeaderComponent={calendarHeader}
-    ListEmptyComponent={dateLoading && !dateLoadError ? <ActivityIndicator style={styles.pageLoader} color={colors.primary} /> : dateLoadError ? null : <EmptyState title="这一天还没有记录" description="可以修改日期，补记发生过的事情。" />}
+    ListEmptyComponent={dateLoading && !dateLoadError ? <ActivityIndicator style={styles.pageLoader} color={readingTheme.accent} /> : dateLoadError ? null : <EmptyState title="这一天还没有记录" description="可以修改日期，补记发生过的事情。" />}
     contentContainerStyle={styles.calendar}
     showsVerticalScrollIndicator={false}
     initialNumToRender={5}
@@ -667,7 +664,7 @@ function CalendarViewComponent({ refreshKey, entryRefresh, selected, onSelect, o
   /><Modal visible={monthPickerVisible} transparent animationType="fade" onRequestClose={() => setMonthPickerVisible(false)} onShow={() => {
     const index = pickerYear - (now.getFullYear() - 50);
     requestAnimationFrame(() => monthPickerYearsRef.current?.scrollTo({ x: Math.max(0, index * 66), animated: false }));
-  }}><Pressable accessibilityRole="button" accessibilityLabel="关闭年月选择" onPress={() => setMonthPickerVisible(false)} style={styles.monthPickerOverlay}><Pressable accessibilityRole="none" onPress={(event) => event.stopPropagation()} style={[styles.monthPickerModal, { backgroundColor: readingTheme.background }]}><View style={styles.monthPicker}><Text style={[styles.monthPickerTitle, { color: readingTheme.text }]}>跳转到年月</Text><ScrollView ref={monthPickerYearsRef} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.monthPickerYears}>{Array.from({ length: 51 }, (_, index) => now.getFullYear() - 50 + index).map((itemYear) => <Pressable accessibilityRole="radio" accessibilityState={{ checked: pickerYear === itemYear }} key={itemYear} onPress={() => setPickerYear(itemYear)} style={[styles.monthPickerYear, { backgroundColor: readingTheme.surface }, pickerYear === itemYear && styles.monthPickerYearActive]}><Text style={[styles.monthPickerYearText, { color: readingTheme.secondary }, pickerYear === itemYear && styles.monthPickerYearTextActive]}>{itemYear}</Text></Pressable>)}</ScrollView><View style={styles.monthPickerGrid}>{Array.from({ length: 12 }, (_, index) => <Pressable accessibilityLabel={`${pickerYear} 年 ${index + 1} 月`} key={index} onPress={() => jumpToMonth(pickerYear, index)} style={[styles.monthPickerMonth, { backgroundColor: readingTheme.surface }, pickerYear === year && index === monthIndex && styles.monthPickerMonthActive]}><Text style={[styles.monthPickerMonthText, { color: readingTheme.text }, pickerYear === year && index === monthIndex && styles.monthPickerMonthTextActive]}>{index + 1} 月</Text></Pressable>)}</View><View style={styles.monthPickerActions}><Pressable onPress={() => { setMonthOffset(0); onSelect(dateKey(now.toISOString())); setMonthPickerVisible(false); }}><Text style={styles.monthPickerToday}>回到今天</Text></Pressable><Pressable onPress={() => setMonthPickerVisible(false)}><Text style={[styles.monthPickerCancel, { color: readingTheme.secondary }]}>取消</Text></Pressable></View></View></Pressable></Pressable></Modal></>;
+  }}><Pressable accessibilityRole="button" accessibilityLabel="关闭年月选择" onPress={() => setMonthPickerVisible(false)} style={styles.monthPickerOverlay}><Pressable accessibilityRole="none" onPress={(event) => event.stopPropagation()} style={[styles.monthPickerModal, { backgroundColor: readingTheme.background }]}><View style={styles.monthPicker}><Text style={[styles.monthPickerTitle, { color: readingTheme.text }]}>跳转到年月</Text><ScrollView ref={monthPickerYearsRef} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.monthPickerYears}>{Array.from({ length: 51 }, (_, index) => now.getFullYear() - 50 + index).map((itemYear) => <Pressable accessibilityRole="radio" accessibilityState={{ checked: pickerYear === itemYear }} key={itemYear} onPress={() => setPickerYear(itemYear)} style={[styles.monthPickerYear, { backgroundColor: readingTheme.surface }, pickerYear === itemYear && styles.monthPickerYearActive]}><Text style={[styles.monthPickerYearText, { color: readingTheme.secondary }, pickerYear === itemYear && styles.monthPickerYearTextActive]}>{itemYear}</Text></Pressable>)}</ScrollView><View style={styles.monthPickerGrid}>{Array.from({ length: 12 }, (_, index) => <Pressable accessibilityLabel={`${pickerYear} 年 ${index + 1} 月`} key={index} onPress={() => jumpToMonth(pickerYear, index)} style={[styles.monthPickerMonth, { backgroundColor: readingTheme.surface }, pickerYear === year && index === monthIndex && styles.monthPickerMonthActive]}><Text style={[styles.monthPickerMonthText, { color: readingTheme.text }, pickerYear === year && index === monthIndex && styles.monthPickerMonthTextActive]}>{index + 1} 月</Text></Pressable>)}</View><View style={styles.monthPickerActions}><Pressable onPress={() => { onSelect(todayKey); setMonthPickerVisible(false); }}><Text style={[styles.monthPickerToday, { color: readingTheme.accent }]}>回到今天</Text></Pressable><Pressable onPress={() => setMonthPickerVisible(false)}><Text style={[styles.monthPickerCancel, { color: readingTheme.secondary }]}>取消</Text></Pressable></View></View></Pressable></Pressable></Modal></>;
 }
 
 const CalendarView = memo(CalendarViewComponent);
@@ -684,7 +681,7 @@ const styles = StyleSheet.create({
   timelineContainer: { flex: 1 }, timeline: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl },
   backToLatest: { position: 'absolute', zIndex: 15, right: spacing.xl, bottom: spacing.lg, minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radii.pill, elevation: 4, shadowColor: '#000000', shadowOpacity: 0.1, shadowRadius: 8, shadowOffset: { width: 0, height: 3 } }, backToLatestText: { color: colors.primary, fontSize: 10, fontWeight: '700' },
   timelineNotice: { position: 'absolute', zIndex: 20, top: 46, alignSelf: 'center', paddingHorizontal: spacing.md, paddingVertical: 7, borderRadius: radii.pill, backgroundColor: '#25302CEB' }, timelineNoticeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '600' },
-  timelineTools: { height: 44, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.xl, gap: spacing.sm }, timelineToolSpacer: { flex: 1 }, memoryShortcut: { flexShrink: 0, backgroundColor: colors.primarySoft }, memoryShortcutText: { color: colors.primary, fontSize: 10, lineHeight: 14, fontWeight: '700' }, filterMenuButton: { gap: 6, backgroundColor: colors.surfaceMuted }, filterMenuText: { color: colors.primary, fontSize: 10, lineHeight: 14, fontWeight: '700' }, filterMenuTextActive: { color: '#FFFFFF' }, filterChevron: { width: 6, height: 6, marginTop: -2, borderRightWidth: 1.5, borderBottomWidth: 1.5, borderColor: colors.primary, transform: [{ rotate: '45deg' }] }, filterChevronActive: { borderColor: '#FFFFFF' }, filterChevronOpen: { marginTop: 3, transform: [{ rotate: '-135deg' }] },
+  timelineTools: { height: 44, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.xl, gap: spacing.sm }, timelineToolSpacer: { flex: 1 }, memoryShortcut: { flexShrink: 0, backgroundColor: colors.primarySoft }, memoryShortcutText: { color: colors.primary, fontSize: 10, lineHeight: 14, fontWeight: '700' }, filterMenuButton: { maxWidth: '65%', gap: 6, backgroundColor: colors.surfaceMuted }, filterMenuText: { flexShrink: 1, color: colors.primary, fontSize: 10, lineHeight: 14, fontWeight: '700' }, filterMenuTextActive: { color: '#FFFFFF' }, filterChevron: { width: 6, height: 6, marginTop: -2, borderRightWidth: 1.5, borderBottomWidth: 1.5, borderColor: colors.primary, transform: [{ rotate: '45deg' }] }, filterChevronActive: { borderColor: '#FFFFFF' }, filterChevronOpen: { marginTop: 3, transform: [{ rotate: '-135deg' }] },
   timeIndexHeader: { height: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth }, timeIndexTitle: { fontFamily: fonts.serif, fontSize: 16, fontWeight: '700' }, timeIndexHeaderAction: { minWidth: 44, color: colors.primary, fontSize: 14, fontWeight: '600' }, timeWheel: { height: 176, overflow: 'hidden', flexDirection: 'row', marginTop: spacing.md, paddingHorizontal: spacing.lg }, timeWheelSelection: { position: 'absolute', left: spacing.lg, right: spacing.lg, top: 66, height: NUMBER_WHEEL_ITEM_HEIGHT, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth }, timeIndexSummary: { marginTop: spacing.md, fontSize: 10, lineHeight: 14, textAlign: 'center' }, timeIndexActions: { minHeight: 32, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.xs, paddingHorizontal: spacing.xxl }, timeIndexAction: { color: colors.primary, fontSize: 12, fontWeight: '700' }, timeIndexActionDisabled: { opacity: 0.35 },
   dayHeader: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginHorizontal: -spacing.xs, paddingHorizontal: spacing.xs, paddingTop: 3, paddingBottom: 3, borderRadius: radii.sm }, dayHeaderPressed: { opacity: 0.58 },
   dayTitle: { color: colors.text, fontFamily: fonts.serif, fontSize: 16, lineHeight: 23, fontWeight: '600', includeFontPadding: false },

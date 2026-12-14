@@ -4,17 +4,26 @@ import type { Entry } from '@/domain/journal';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { formatShortDateTime, formatTime } from '@/utils/date';
 import { useAppPreferences } from '@/preferences/app-preferences';
+import { EntryTimestamp } from '@/components/entry-timestamp';
 import { MediaThumbnail } from '@/components/media-view';
 
-export function EntryCard({ entry, onPress, onLongPress, highlighted = false }: { entry: Entry; onPress: () => void; onLongPress?: () => void; highlighted?: boolean }) {
+export function EntryCard({ entry, onPress, onLongPress, highlighted = false, showDate = false }: { entry: Entry; showDate?: boolean; onPress: () => void; onLongPress?: () => void; highlighted?: boolean }) {
   const { fontScale, readingBodyStyle, readingFontFamily, readingTheme } = useAppPreferences();
   const latest = entry.followUps.at(-1);
   const followUpCount = entry.followUpCount ?? entry.followUps.length;
   return (
-    <Pressable accessibilityRole="button" accessibilityHint={onLongPress ? '长按可编辑或删除' : undefined} delayLongPress={450} onPress={onPress} onLongPress={onLongPress} style={({ pressed }) => [styles.card, highlighted && styles.highlighted, pressed && styles.pressed]}>
-      <View style={styles.rail}><View style={[styles.dot, { borderColor: readingTheme.background }]} /><View style={[styles.line, { backgroundColor: readingTheme.border }]} /></View>
+    <Pressable accessibilityRole="button" accessibilityHint={onLongPress ? '长按可编辑或删除' : undefined} delayLongPress={450} onPress={onPress} onLongPress={onLongPress} style={({ pressed }) => [styles.card, highlighted && { backgroundColor: readingTheme.accentSoft }, pressed && styles.pressed]}>
+      <View style={styles.rail}><View style={[styles.dot, { backgroundColor: readingTheme.accent, borderColor: readingTheme.background }]} /><View style={[styles.line, { backgroundColor: readingTheme.border }]} /></View>
       <View style={[styles.content, { borderBottomColor: readingTheme.border }]}> 
-        <View style={styles.meta}><Text style={styles.time}>{formatTime(entry.occurredAt)}</Text><View style={styles.badges}>{entry.mood || entry.weather ? <Text style={[styles.mood, { color: readingTheme.secondary }]}>{[entry.mood, entry.weather].filter(Boolean).join(' · ')}</Text> : null}{entry.favoritedAt ? <SymbolView name={{ ios: 'bookmark.fill', android: 'bookmark', web: 'bookmark' }} size={14} tintColor={colors.primary} /> : null}</View></View>
+        <View style={styles.meta}>
+          {showDate
+            ? <EntryTimestamp iso={entry.occurredAt} style={[styles.time, { color: readingTheme.accent }]} />
+            : <Text style={[styles.time, { color: readingTheme.accent }]}>{formatTime(entry.occurredAt)}</Text>}
+          <View style={[styles.badges, showDate && styles.compactBadges]}>
+            {entry.mood || entry.weather ? <Text numberOfLines={showDate ? 1 : undefined} style={[styles.mood, showDate && { flexShrink: 1 }, { color: readingTheme.secondary }]}>{[entry.mood, entry.weather].filter(Boolean).join(' · ')}</Text> : null}
+            {entry.favoritedAt ? <SymbolView name={{ ios: 'bookmark.fill', android: 'bookmark', web: 'bookmark' }} size={14} tintColor={readingTheme.accent} /> : null}
+          </View>
+        </View>
         <View style={styles.summary}>
           {entry.images[0] ? <MediaThumbnail media={entry.images[0]} allowRuntimeVideoPoster style={styles.thumbnail} /> : null}
           {entry.content ? <Text numberOfLines={entry.images.length ? 3 : 5} style={[styles.body, { color: readingBodyStyle.color, fontFamily: readingFontFamily, fontSize: 15 * fontScale, lineHeight: 23 * fontScale * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing }]}>{entry.content}</Text> : null}
@@ -40,6 +49,7 @@ const styles = StyleSheet.create({
   line: { width: 1, flex: 1, marginTop: 4, backgroundColor: colors.border },
   content: { flex: 1, paddingTop: spacing.sm, paddingBottom: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.xs },
+  compactBadges: { flexShrink: 1, marginLeft: spacing.sm },
   time: { color: colors.primary, fontSize: 11, fontWeight: '700' }, badges: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm }, mood: { color: colors.textSecondary, fontSize: 10 },
   summary: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm }, body: { flex: 1, color: colors.text, fontFamily: fonts.serif, fontSize: 15, lineHeight: 23, includeFontPadding: false },
   thumbnail: { width: 68, height: 68, borderRadius: radii.sm, backgroundColor: 'transparent' },

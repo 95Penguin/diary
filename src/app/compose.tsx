@@ -1,5 +1,7 @@
+import { PageHeader } from '@/components/ui/page-header';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { AppState, BackHandler, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, BackHandler, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { reGeocode } from 'expo-gaode-map';
@@ -10,7 +12,8 @@ import PagerView from 'react-native-pager-view';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 
-import { createDraftId, createEntryWithDetails, deleteDraft, getDraft, getEntry, getLocationPageDetail, isNewFootprintLocation, listEntryFilterOptions, saveDraft, saveLocationDetail, saveMediaMetadata, updateEntryWithDetails, type EntryFilterOptions } from '@/database/journal-repository';
+import { usePendingText } from '@/hooks/use-pending-text';
+import { getPendingText, setPendingText, createDraftId, createEntryWithDetails, deleteDraft, getDraft, getEntry, getLocationPageDetail, isNewFootprintLocation, listEntryFilterOptions, saveDraft, saveLocationDetail, saveMediaMetadata, updateEntryWithDetails, type EntryFilterOptions } from '@/database/journal-repository';
 import { listJournalTemplates } from '@/database/template-repository';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { formatShortDateTime, occurrenceTimeForDate, parseLocalDateTime, toLocalDateTimeInput } from '@/utils/date';
@@ -47,6 +50,7 @@ export default function ComposeScreen() {
   const { preferences, fontScale, readingBodyStyle, readingFontFamily, readingTheme } = useAppPreferences();
   const { id, date, draft: requestedDraftId, quick } = useLocalSearchParams<{ id?: string; date?: string; draft?: string; quick?: string }>();
   const isEditing = Boolean(id);
+  const pendingText = usePendingText(id, 'edit');
   const initialOccurredAt = occurrenceTimeForDate(date ?? '', new Date());
   const [content, setContent] = useState('');
   const [occurredAt, setOccurredAt] = useState(initialOccurredAt);
@@ -114,6 +118,7 @@ export default function ComposeScreen() {
 
   function changeContent(next: string) {
     if (content === next) return;
+    pendingText.schedule(next === originalContent ? null : next);
     if (!undoBatchTimerRef.current) {
       undoStackRef.current = [...undoStackRef.current.slice(-49), content];
     }
@@ -134,6 +139,7 @@ export default function ComposeScreen() {
     undoBatchTimerRef.current = null;
     setCanUndo(Boolean(undoStackRef.current.length));
     setCanRedo(true);
+    pendingText.schedule(previous === originalContent ? null : previous);
     setContent(previous);
   }
 
@@ -146,6 +152,7 @@ export default function ComposeScreen() {
     undoBatchTimerRef.current = null;
     setCanUndo(true);
     setCanRedo(Boolean(redoStackRef.current.length));
+    pendingText.schedule(next === originalContent ? null : next);
     setContent(next);
   }
 
@@ -179,7 +186,28 @@ export default function ComposeScreen() {
       if (id) {
         const entry = await getEntry(db, id);
         if (entry && active) {
-          setContent(entry.content); setOccurredAt(entry.occurredAt); setTimeValue(toLocalDateTimeInput(entry.occurredAt));
+          const pending = await getPendingText(db, 'edit', id).catch(() => null);
+          if (!active) return;
+          let restoredText = entry.content;
+          if (pending !== null && pending !== entry.content) {
+            const answer = await showAppDialog({
+              title: '继续上次的编辑？', message: pending ? pending.slice(0, 120) : '上次编辑清空了正文。',
+              actions: [{ label: '放弃修改', value: 'discard', tone: 'danger' }, { label: '恢复文字', value: 'restore', tone: 'primary' }],
+            });
+            if (!active) return;
+            if (!answer) { leaveComposer(); return; }
+            if (answer === 'restore') restoredText = pending;
+            else {
+              try { await setPendingText(db, 'edit', id, null); }
+              catch (error) {
+                void recordAppError('draft.discard-text', error);
+                await showAppDialog({ title: '暂时无法清除临时文字', message: '原记录未改动，请重新打开再试。' });
+                if (active) leaveComposer();
+                return;
+              }
+            }
+          }
+          setContent(restoredText); setOccurredAt(entry.occurredAt); setTimeValue(toLocalDateTimeInput(entry.occurredAt));
           setOriginalContent(entry.content); setOriginalOccurredAt(entry.occurredAt); setTimeChanged(false); setImages(entry.images); setOriginalImageUris(entry.images.map((image) => image.uri)); setTags(entry.tags); setOriginalTags(entry.tags); setMood(entry.mood); setOriginalMood(entry.mood); setWeather(entry.weather); setOriginalWeather(entry.weather); setLocationName(entry.locationName ?? ''); setOriginalLocationName(entry.locationName ?? ''); setLatitude(entry.latitude); setLongitude(entry.longitude);
           if (entry.locationName) {
             const detail = await getLocationPageDetail(db, entry.locationName);
@@ -470,9 +498,27 @@ export default function ComposeScreen() {
     else setTagValue(value);
   }
 
+  async function discardChanges() {
+    setExitConfirmationVisible(false);
+    try {
+      await pendingText.flush();
+      if (id) await setPendingText(db, 'edit', id, null);
+    } catch (error) {
+      void recordAppError('draft.discard-text', error);
+      await showAppDialog({ title: '暂时无法清除临时文字', message: '仍保留当前编辑，请稍后再试。' });
+      return;
+    }
+    images.filter((image) => image.draftOwned).forEach((image) => {
+      deleteJournalImage(image.uri);
+      if (image.pairedVideoUri) deleteJournalImage(image.pairedVideoUri);
+    });
+    leaveComposer();
+  }
+
   async function save() {
     if ((!content.trim() && !images.length) || saving) return;
     setSaving(true);
+    await pendingText.flush();
     const newlyPersisted: string[] = [];
     let entryCommitted = false;
     try {
@@ -562,7 +608,9 @@ export default function ComposeScreen() {
     }
   }
 
-  const persistDraftOnBackground = useEffectEvent(() => persistCurrentDraft(true));
+  const persistDraftOnBackground = useEffectEvent(async () => {
+    if (loaded && !saving) await persistCurrentDraft(true);
+  });
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
@@ -574,6 +622,7 @@ export default function ComposeScreen() {
   }, []);
 
   async function cancel() {
+    if (saving) return;
     const hasChanges = content !== originalContent || occurredAt !== originalOccurredAt || mood !== originalMood || weather !== originalWeather || locationName !== originalLocationName || JSON.stringify(images.map((image) => image.uri)) !== JSON.stringify(originalImageUris) || JSON.stringify(tags) !== JSON.stringify(originalTags);
     if (isEditing && hasChanges) setExitConfirmationVisible(true);
     else {
@@ -596,22 +645,20 @@ export default function ComposeScreen() {
     return () => subscription.remove();
   }, []);
 
-  const canSave = Boolean(content.trim() || images.length);
+  const canSave = loaded && Boolean(content.trim() || images.length);
 
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]} edges={['top', 'bottom']}>
     <KeyboardAvoidingView style={styles.keyboard} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <View style={styles.header}>
-        <Pressable accessibilityRole="button" accessibilityLabel="取消编辑" onPress={() => void cancel()} hitSlop={12}><Text style={[styles.headerAction, { color: readingTheme.secondary }]}>取消</Text></Pressable>
-        <Text style={[styles.title, { color: readingTheme.text }]}>{isEditing ? '编辑' : quickMode ? '快速记录' : '记录此刻'}</Text>
-        <Pressable disabled={!canSave || saving} onPress={() => void save()} style={[styles.save, (!canSave || saving) && styles.saveDisabled]}><Text style={styles.saveText}>{saving ? '保存中' : '保存'}</Text></Pressable>
-      </View>
+      <PageHeader title={isEditing ? '编辑' : quickMode ? (date ? '快速记录 · ' + date : '快速记录') : '记录此刻'}
+        cancelLabel="取消编辑" onBack={() => void cancel()}
+        action={{ label: saving ? '保存中' : '保存', primary: true, disabled: !canSave || saving, onPress: () => void save() }} />
       {toast ? <View pointerEvents="none" style={styles.toast}><Text style={styles.toastText}>{toast}</Text></View> : null}
 
       <View style={[styles.fixedTools, quickMode && styles.quickHidden, { borderBottomColor: readingTheme.border }]}>
         <View style={styles.editorTools}>{editingTime ? <View style={styles.timeEditor}>
           <TextInput autoFocus value={timeValue} onChangeText={setTimeValue} placeholder="YYYY-MM-DD HH:mm" placeholderTextColor={readingTheme.secondary} style={[styles.timeInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} />
-          <Pressable onPress={applyTime}><Text style={styles.apply}>确定</Text></Pressable>
-        </View> : <View style={styles.composeQuickTools}><Pressable onPress={() => setEditingTime(true)} style={[styles.timeChip, { backgroundColor: readingTheme.surface }]}><Text style={styles.timeChipText}>发生于　{formatShortDateTime(occurredAt)}　›</Text></Pressable>{!isEditing ? <Pressable accessibilityLabel="选择日记模板" onPress={() => setTemplatePickerVisible(true)} style={[styles.templateButton, { backgroundColor: readingTheme.surface }]}><Text style={styles.templateButtonText}>模板</Text></Pressable> : null}</View>}
+          <Pressable onPress={applyTime}><Text style={[styles.apply, { color: readingTheme.accent }]}>确定</Text></Pressable>
+        </View> : <View style={styles.composeQuickTools}><Pressable onPress={() => setEditingTime(true)} style={[styles.timeChip, { backgroundColor: readingTheme.surface }]}><Text style={[styles.timeChipText, { color: readingTheme.accent }]}>发生于　{formatShortDateTime(occurredAt)}　›</Text></Pressable>{!isEditing ? <Pressable accessibilityLabel="选择日记模板" onPress={() => setTemplatePickerVisible(true)} style={[styles.templateButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.templateButtonText, { color: readingTheme.accent }]}>模板</Text></Pressable> : null}</View>}
           <View style={styles.historyActions}>
             <Pressable accessibilityLabel="撤销正文修改" disabled={!canUndo} hitSlop={8} onPress={undoContent} style={[styles.historyButton, { backgroundColor: readingTheme.surface }, !canUndo && styles.historyButtonDisabled]}><SymbolView name={{ ios: 'arrow.uturn.backward', android: 'undo', web: 'undo' }} size={16} tintColor={colors.primary} /></Pressable>
             <Pressable accessibilityLabel="恢复正文修改" disabled={!canRedo} hitSlop={8} onPress={redoContent} style={[styles.historyButton, { backgroundColor: readingTheme.surface }, !canRedo && styles.historyButtonDisabled]}><SymbolView name={{ ios: 'arrow.uturn.forward', android: 'redo', web: 'redo' }} size={16} tintColor={colors.primary} /></Pressable>
@@ -619,8 +666,8 @@ export default function ComposeScreen() {
         </View>
       </View>
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-        <TextInput ref={inputRef} multiline maxLength={10000} value={content} onChangeText={changeContent} placeholder="写下现在发生的事……" placeholderTextColor={readingTheme.secondary} textAlignVertical="top" style={[styles.editor, { color: readingBodyStyle.color, fontFamily: readingFontFamily, fontSize: 16 * fontScale, lineHeight: 26 * fontScale * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing }]} />
-        {quickMode ? <Pressable onPress={() => setQuickMode(false)} style={[styles.expandQuick, { backgroundColor: readingTheme.surface }]}><Text style={styles.expandQuickText}>添加图片、地点或其他信息</Text></Pressable> : null}
+        <TextInput ref={inputRef} editable={loaded && !saving} multiline maxLength={10000} value={content} onChangeText={changeContent} placeholder="写下现在发生的事……" placeholderTextColor={readingTheme.secondary} textAlignVertical="top" style={[styles.editor, { color: readingBodyStyle.color, fontFamily: readingFontFamily, fontSize: 16 * fontScale, lineHeight: 26 * fontScale * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing }]} />
+        {quickMode ? <Pressable onPress={() => setQuickMode(false)} style={[styles.expandQuick, { backgroundColor: readingTheme.surface }]}><Text style={[styles.expandQuickText, { color: readingTheme.accent }]}>添加图片、地点或其他信息</Text></Pressable> : null}
         <View style={[styles.imageRow, quickMode && styles.quickHidden]}>
           {images.map((image, index) => <View key={image.uri} style={styles.imageItem}>
             <DraggableMediaItem accessibilityLabel={`第 ${index + 1} 个媒体，轻点预览，长按拖动排序`} columns={4} count={images.length} index={index} itemStride={72} onMove={reorderImage} onPress={() => setPreviewIndex(index)} verticalStride={72}>
@@ -628,7 +675,7 @@ export default function ComposeScreen() {
             </DraggableMediaItem>
             <Pressable accessibilityLabel="移除媒体" onPress={() => { if (image.draftOwned) { deleteJournalImage(image.uri); if (image.pairedVideoUri) deleteJournalImage(image.pairedVideoUri); if (image.thumbnailUri) deleteJournalImage(image.thumbnailUri); } setImages((current) => current.filter((_, itemIndex) => itemIndex !== index)); }} style={styles.removeImage}><Text style={styles.removeImageText}>×</Text></Pressable>
           </View>)}
-          {images.length < 9 ? <Pressable accessibilityLabel="添加图片或视频" onPress={openImageMenu} style={[styles.addImage, { borderColor: readingTheme.border }]}><Text style={styles.addImageIcon}>＋</Text></Pressable> : null}
+          {images.length < 9 ? <Pressable accessibilityLabel="添加图片或视频" onPress={openImageMenu} style={[styles.addImage, { borderColor: readingTheme.border }]}><Text style={[styles.addImageIcon, { color: readingTheme.accent }]}>＋</Text></Pressable> : null}
         </View>
         <View style={[styles.metaPanel, quickMode && styles.quickHidden]}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.metaToolbarScroll} contentContainerStyle={styles.metaToolbar}>
@@ -643,11 +690,11 @@ export default function ComposeScreen() {
         {activeMeta === 'weather' ? <View style={[styles.metaEditor, { backgroundColor: readingTheme.background }]}><ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.metaChoiceScroll} contentContainerStyle={styles.moods}>
           {JOURNAL_WEATHERS.map((item) => <Pressable accessibilityLabel={`天气：${item}`} key={item} onPress={() => setWeather((current) => current === item ? null : item)} style={[styles.moodChip, { backgroundColor: readingTheme.surface }, weather === item && styles.moodChipActive]}><Text style={[styles.moodText, { color: readingTheme.secondary }, weather === item && styles.moodTextActive]}>{WEATHER_ICONS[item]} {item}</Text></Pressable>)}
         </ScrollView></View> : null}
-        {activeMeta === 'location' ? <View style={[styles.metaEditor, { backgroundColor: readingTheme.background }]}><Text style={[styles.metaEditorLabel, { color: readingTheme.secondary }]}>地点显示名称</Text><View style={styles.locationRow}><TextInput maxLength={100} value={locationName} onChangeText={(value) => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocationName(value); setLocationStatus(''); setLocating(false); }} placeholder="例如：学校、家、咖啡店" placeholderTextColor={readingTheme.secondary} style={[styles.locationInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Pressable accessibilityLabel="使用当前位置" disabled={locating} onPress={() => void fillCurrentLocation()} style={[styles.locationButton, { backgroundColor: readingTheme.surface }]}><Text style={styles.locationButtonText}>{locating ? '获取坐标…' : '⌖ 自动定位'}</Text></Pressable></View><View style={styles.locationTools}><Pressable onPress={() => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocating(false); setLocationPickerVisible(true); }} style={[styles.locationTool, { backgroundColor: readingTheme.surface }]}><Text style={styles.locationButtonText}>在地图上选择 / 搜索</Text></Pressable>{locationStatus ? <Text numberOfLines={2} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{locationStatus}</Text> : latitude != null && longitude != null ? <Text numberOfLines={1} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{latitude.toFixed(5)}, {longitude.toFixed(5)}{locationAccuracy != null ? ` · 约 ±${Math.round(locationAccuracy)} 米` : ''}</Text> : <Text style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>还没有坐标，地点不会出现在足迹地图</Text>}</View>{suggestions.locations.filter((item) => !locationName.trim() || item.toLocaleLowerCase().includes(locationName.trim().toLocaleLowerCase())).slice(0, 4).length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用地点</Text><View style={styles.suggestionRow}>{suggestions.locations.filter((item) => !locationName.trim() || item.toLocaleLowerCase().includes(locationName.trim().toLocaleLowerCase())).slice(0, 4).map((item) => <Pressable key={item} onPress={() => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocationName(item); setLocationAddress(''); setLatitude(null); setLongitude(null); setLocationAccuracy(null); setLocationStatus(''); }} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} style={styles.suggestionText}>⌖ {item}</Text></Pressable>)}</View></View> : null}</View> : null}
+        {activeMeta === 'location' ? <View style={[styles.metaEditor, { backgroundColor: readingTheme.background }]}><Text style={[styles.metaEditorLabel, { color: readingTheme.secondary }]}>地点显示名称</Text><View style={styles.locationRow}><TextInput maxLength={100} value={locationName} onChangeText={(value) => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocationName(value); setLocationStatus(''); setLocating(false); }} placeholder="例如：学校、家、咖啡店" placeholderTextColor={readingTheme.secondary} style={[styles.locationInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Pressable accessibilityLabel="使用当前位置" disabled={locating} onPress={() => void fillCurrentLocation()} style={[styles.locationButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.locationButtonText, { color: readingTheme.accent }]}>{locating ? '获取坐标…' : '⌖ 自动定位'}</Text></Pressable></View><View style={styles.locationTools}><Pressable onPress={() => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocating(false); setLocationPickerVisible(true); }} style={[styles.locationTool, { backgroundColor: readingTheme.surface }]}><Text style={[styles.locationButtonText, { color: readingTheme.accent }]}>在地图上选择 / 搜索</Text></Pressable>{locationStatus ? <Text numberOfLines={2} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{locationStatus}</Text> : latitude != null && longitude != null ? <Text numberOfLines={1} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{latitude.toFixed(5)}, {longitude.toFixed(5)}{locationAccuracy != null ? ` · 约 ±${Math.round(locationAccuracy)} 米` : ''}</Text> : <Text style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>还没有坐标，地点不会出现在足迹地图</Text>}</View>{suggestions.locations.filter((item) => !locationName.trim() || item.toLocaleLowerCase().includes(locationName.trim().toLocaleLowerCase())).slice(0, 4).length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用地点</Text><View style={styles.suggestionRow}>{suggestions.locations.filter((item) => !locationName.trim() || item.toLocaleLowerCase().includes(locationName.trim().toLocaleLowerCase())).slice(0, 4).map((item) => <Pressable key={item} onPress={() => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocationName(item); setLocationAddress(''); setLatitude(null); setLongitude(null); setLocationAccuracy(null); setLocationStatus(''); }} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} style={[styles.suggestionText, { color: readingTheme.accent }]}>⌖ {item}</Text></Pressable>)}</View></View> : null}</View> : null}
         {activeMeta === 'tags' ? <View style={[styles.metaEditor, styles.tagEditor, { backgroundColor: readingTheme.background }]}>
-          {tags.length ? <View style={styles.selectedTagRow}>{tags.map((tag) => <Pressable accessibilityLabel={`移除标签 ${tag}`} key={tag} onPress={() => setTags((current) => current.filter((item) => item !== tag))} style={[styles.tagChip, { backgroundColor: readingTheme.surface }]}><Text style={styles.tagChipText}>#{tag}　×</Text></Pressable>)}</View> : null}
+          {tags.length ? <View style={styles.selectedTagRow}>{tags.map((tag) => <Pressable accessibilityLabel={`移除标签 ${tag}`} key={tag} onPress={() => setTags((current) => current.filter((item) => item !== tag))} style={[styles.tagChip, { backgroundColor: readingTheme.surface }]}><Text style={[styles.tagChipText, { color: readingTheme.accent }]}>#{tag}　×</Text></Pressable>)}</View> : null}
           {tags.length < 5 ? <View style={[styles.tagInputRow, { backgroundColor: readingTheme.surface }]}><TextInput value={tagValue} onChangeText={changeTagValue} onBlur={() => addTag()} onSubmitEditing={() => addTag()} returnKeyType="done" blurOnSubmit placeholder="输入标签名称" placeholderTextColor={readingTheme.secondary} style={[styles.tagInput, { color: readingTheme.text }]} />{tagValue.trim() ? <Pressable accessibilityLabel="添加标签" hitSlop={6} onPress={() => addTag()} style={styles.tagAddButton}><Text style={styles.tagAddText}>添加</Text></Pressable> : null}</View> : null}
-          {tags.length < 5 && suggestions.tags.filter((item) => !tags.includes(item) && (!tagValue.trim() || item.toLocaleLowerCase().includes(tagValue.trim().toLocaleLowerCase()))).slice(0, 4).length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用标签</Text><View style={styles.suggestionRow}>{suggestions.tags.filter((item) => !tags.includes(item) && (!tagValue.trim() || item.toLocaleLowerCase().includes(tagValue.trim().toLocaleLowerCase()))).slice(0, 4).map((item) => <Pressable key={item} onPress={() => addTag(item)} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text style={styles.suggestionText}>#{item}</Text></Pressable>)}</View></View> : null}
+          {tags.length < 5 && suggestions.tags.filter((item) => !tags.includes(item) && (!tagValue.trim() || item.toLocaleLowerCase().includes(tagValue.trim().toLocaleLowerCase()))).slice(0, 4).length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用标签</Text><View style={styles.suggestionRow}>{suggestions.tags.filter((item) => !tags.includes(item) && (!tagValue.trim() || item.toLocaleLowerCase().includes(tagValue.trim().toLocaleLowerCase()))).slice(0, 4).map((item) => <Pressable key={item} onPress={() => addTag(item)} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text style={[styles.suggestionText, { color: readingTheme.accent }]}>#{item}</Text></Pressable>)}</View></View> : null}
         </View> : null}
         </View>
         <View style={styles.editorMeta}>{!isEditing && draftStatus !== 'idle'
@@ -665,7 +712,7 @@ export default function ComposeScreen() {
         <Pressable accessibilityLabel="关闭媒体预览" hitSlop={12} onPress={() => setPreviewIndex(null)} style={[styles.previewCloseButton, { top: Math.max(insets.top, spacing.md) }]}><Text style={styles.previewClose}>×</Text></Pressable>
       </GestureHandlerRootView>
     </Modal>
-    <AppDialog visible={exitConfirmationVisible} title="退出编辑？" message="尚未保存的修改会丢失。" onClose={() => setExitConfirmationVisible(false)} actions={[{ label: '继续编辑', onPress: () => setExitConfirmationVisible(false) }, { label: '退出', tone: 'danger', onPress: () => { setExitConfirmationVisible(false); images.filter((image) => image.draftOwned).forEach((image) => { deleteJournalImage(image.uri); if (image.pairedVideoUri) deleteJournalImage(image.pairedVideoUri); }); leaveComposer(); } }]} />
+    <AppDialog visible={exitConfirmationVisible} title="退出编辑？" message="尚未保存的修改会丢失。" onClose={() => setExitConfirmationVisible(false)} actions={[{ label: '继续编辑', onPress: () => setExitConfirmationVisible(false) }, { label: '退出', tone: 'danger', onPress: () => void discardChanges() }]} />
     <AppDialog visible={Boolean(locationDialog)} title={locationDialog?.title ?? ''} message={locationDialog?.message} onClose={() => setLocationDialog(null)} actions={locationDialog?.settings ? [{ label: '稍后处理', onPress: () => setLocationDialog(null) }, { label: '打开设置', tone: 'primary', onPress: () => { setLocationDialog(null); void Linking.openSettings(); } }] : [{ label: '知道了', tone: 'primary', onPress: () => setLocationDialog(null) }]} />
     {locationPickerVisible ? <LocationPickerModal visible name={locationName} latitude={latitude} longitude={longitude} accuracy={locationAccuracy} onClose={() => setLocationPickerVisible(false)} onApply={(value) => { setLocationName(value.name); setLocationAddress(value.address); setLatitude(value.latitude); setLongitude(value.longitude); setLocationAccuracy(null); setLocationCoordinateChanged(true); setLocationPickerVisible(false); }} /> : null}
     <Modal visible={templatePickerVisible} transparent animationType="fade" onRequestClose={() => setTemplatePickerVisible(false)}>
@@ -675,9 +722,9 @@ export default function ComposeScreen() {
           <Text style={[styles.templateHint, { color: readingTheme.secondary }]}>{content.trim() ? '模板会追加在已有正文后，不会覆盖现在的内容。' : '选好后仍可以自由修改所有文字。'}</Text>
           <ScrollView style={styles.templateList} showsVerticalScrollIndicator={false}>
             {journalTemplates.map((template) => <Pressable key={template.id} onPress={() => applyTemplate(template)} style={({ pressed }) => [styles.templateItem, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}>
-              <View style={styles.templateLeaf}><Text style={styles.templateLeafText}>⌁</Text></View>
+              <View style={[styles.templateLeaf, { backgroundColor: readingTheme.accentSoft }]}><Text style={[styles.templateLeafText, { color: readingTheme.accent }]}>⌁</Text></View>
               <View style={styles.templateCopy}><Text style={[styles.templateItemTitle, { color: readingTheme.text }]}>{template.title}</Text><Text style={[styles.templateDescription, { color: readingTheme.secondary }]}>{template.description}</Text></View>
-              <Text style={styles.templateArrow}>›</Text>
+              <Text style={[styles.templateArrow, { color: readingTheme.accent }]}>›</Text>
             </Pressable>)}
           </ScrollView>
           <Pressable onPress={() => setTemplatePickerVisible(false)} style={styles.templateCancel}><Text style={[styles.templateCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable>
@@ -689,9 +736,6 @@ export default function ComposeScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background }, keyboard: { flex: 1 },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-  title: { color: colors.text, fontFamily: fonts.serif, fontSize: 16, lineHeight: 24, fontWeight: '600', includeFontPadding: false }, headerAction: { color: colors.textSecondary, fontSize: 13 },
-  save: { paddingHorizontal: spacing.md, paddingVertical: 6, borderRadius: radii.pill, backgroundColor: colors.primary }, saveDisabled: { opacity: 0.35 }, saveText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   toast: { position: 'absolute', top: 94, left: spacing.xl, right: spacing.xl, zIndex: 20, alignItems: 'center' }, toastText: { overflow: 'hidden', paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: '#31483EED', color: '#FFFFFF', fontSize: 11 },
   fixedTools: { minHeight: 42, justifyContent: 'center', paddingHorizontal: spacing.xl, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
   body: { flexGrow: 1, paddingHorizontal: spacing.xl, paddingTop: spacing.sm },
@@ -716,7 +760,6 @@ const styles = StyleSheet.create({
   imageRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md },
   imageItem: { position: 'relative' }, imagePreview: { width: 64, height: 64, borderRadius: radii.sm, backgroundColor: 'transparent' },
   previewOverlay: { flex: 1, backgroundColor: '#101411' }, previewPager: { flex: 1 }, previewPage: { flex: 1 }, previewCount: { position: 'absolute', alignSelf: 'center', overflow: 'hidden', paddingHorizontal: 10, paddingVertical: 5, borderRadius: radii.pill, backgroundColor: '#00000066', color: '#FFFFFF', fontSize: 11, fontWeight: '700' }, previewCloseButton: { position: 'absolute', right: 16, width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: '#00000066' }, previewClose: { color: '#FFFFFF', fontSize: 28, lineHeight: 32, fontWeight: '300' },
-  sortingImage: { borderWidth: 2, borderColor: colors.primary, borderRadius: radii.sm },
   removeImage: { position: 'absolute', top: -8, right: -8, width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.overlay }, removeImageText: { color: '#FFFFFF', fontSize: 18, lineHeight: 21 },
   addImage: { width: 64, height: 64, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderStyle: 'dashed', borderColor: colors.border, borderRadius: radii.sm }, addImageIcon: { color: colors.primary, fontSize: 24, lineHeight: 28 },
   editor: { minHeight: 150, paddingTop: spacing.lg, color: colors.text, fontFamily: fonts.serif, fontSize: 16, lineHeight: 25, includeFontPadding: false }, editorMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: spacing.md }, draft: { color: colors.textFaint, fontSize: 11 }, counter: { color: colors.textFaint, fontSize: 11 },

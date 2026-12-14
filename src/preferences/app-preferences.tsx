@@ -1,4 +1,5 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { colors } from '@/theme/tokens';
 import { Platform, useColorScheme } from 'react-native';
 import { useSQLiteContext } from 'expo-sqlite';
 import { finishStartupMetric, startupTimer } from '@/utils/startup-performance';
@@ -30,6 +31,7 @@ export type AppPreferences = {
   backupReminderDays: BackupReminderDays;
   lastBackupCheckAt: string | null;
   lastBackupHealth: BackupHealth;
+  lastBackupSource: '目录备份' | '自动备份' | '云备份' | null;
   backupDirectoryUri: string | null;
   backupDirectoryLabel: string | null;
   automaticBackupEnabled: boolean;
@@ -61,6 +63,7 @@ const defaults: AppPreferences = {
   backupReminderDays: 0,
   lastBackupCheckAt: null,
   lastBackupHealth: null,
+  lastBackupSource: null,
   backupDirectoryUri: null,
   backupDirectoryLabel: null,
   automaticBackupEnabled: false,
@@ -91,7 +94,7 @@ export const readingThemes = {
   night: { label: '夜间', background: '#151A17', surface: '#232B26', text: '#EDF2EF', secondary: '#AAB6AF', border: '#344039' },
 } as const;
 type ReadingBodyStyle = { color: string; lineHeightMultiplier: number; letterSpacing: number };
-type PreferencesContextValue = { preferences: AppPreferences; ready: boolean; isDark: boolean; fontScale: number; readingTheme: (typeof readingThemes)[ReadingThemeName]; readingFontFamily: string | undefined; readingBodyStyle: ReadingBodyStyle; updatePreferences: (patch: Partial<AppPreferences>) => Promise<void> };
+type PreferencesContextValue = { preferences: AppPreferences; ready: boolean; isDark: boolean; fontScale: number; readingTheme: (typeof readingThemes)[ReadingThemeName] & { accent: string; accentSoft: string; danger: string; dangerSoft: string; warning: string }; readingFontFamily: string | undefined; readingBodyStyle: ReadingBodyStyle; updatePreferences: (patch: Partial<AppPreferences>) => Promise<void> };
 const PreferencesContext = createContext<PreferencesContextValue | null>(null);
 
 function blendHex(foreground: string, background: string, backgroundRatio: number) {
@@ -105,6 +108,8 @@ export function AppPreferencesProvider({ children }: { children: ReactNode }) {
   const systemScheme = useColorScheme();
   const [preferences, setPreferences] = useState(defaults);
   const [ready, setReady] = useState(false);
+  const latest = useRef(defaults);
+  const writes = useRef(Promise.resolve());
 
   useEffect(() => {
     let active = true;
@@ -118,7 +123,10 @@ export function AppPreferencesProvider({ children }: { children: ReactNode }) {
           || stored.readingFont === ('rounded' as ReadingFontName)
           || stored.readingFont === ('medium' as ReadingFontName)
         ) stored.readingFont = 'sans';
-        setPreferences({ ...defaults, ...stored });
+        latest.current = { ...defaults, ...stored };
+        // Older releases also marked a dismissed share or a ZIP inspection as a backup.
+        if (!stored.lastBackupSource) latest.current.lastBackupHealth = null;
+        setPreferences(latest.current);
       } catch { /* Keep defaults. */ }
     }).finally(() => {
       finishStartupMetric('preferences', startedAt);
@@ -128,17 +136,31 @@ export function AppPreferencesProvider({ children }: { children: ReactNode }) {
   }, [db]);
 
 
-  const updatePreferences = useCallback(async (patch: Partial<AppPreferences>) => {
-    const next = { ...preferences, ...patch };
-    await db.runAsync(
-      `INSERT INTO kv_store (key, value) VALUES ('app-preferences', ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`, JSON.stringify(next),
-    );
-    setPreferences(next);
-  }, [db, preferences]);
+  const updatePreferences = useCallback((patch: Partial<AppPreferences>) => {
+    // A background backup can finish while the user is changing another preference.
+    const write = writes.current.then(async () => {
+      const next = { ...latest.current, ...patch };
+      await db.runAsync(
+        `INSERT INTO kv_store (key, value) VALUES ('app-preferences', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`, JSON.stringify(next),
+      );
+      latest.current = next;
+      setPreferences(next);
+    });
+    writes.current = write.catch(() => undefined);
+    return write;
+  }, [db]);
 
   const value = useMemo<PreferencesContextValue>(() => {
-    const readingTheme = readingThemes[preferences.readingTheme] ?? readingThemes.cream;
+    const night = preferences.readingTheme === 'night';
+    const readingTheme = {
+      ...(readingThemes[preferences.readingTheme] ?? readingThemes.cream),
+      accent: night ? '#98CFB6' : colors.primary,
+      accentSoft: night ? '#2D443A' : colors.primarySoft,
+      danger: night ? '#FFA9A1' : colors.danger,
+      dangerSoft: night ? '#492E30' : '#F8E9E6',
+      warning: night ? '#F2C37C' : '#905F1A',
+    };
     const comfort = preferences.readingComfort ?? 'comfortable';
     return {
     preferences, ready,

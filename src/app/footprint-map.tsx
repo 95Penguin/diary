@@ -1,5 +1,8 @@
+import { LoadError, PageLoading } from '@/components/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, InteractionManager, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, InteractionManager, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import * as Location from 'expo-location';
 import { Circle, MapType, MapView, Marker, type MapViewRef } from 'expo-gaode-map';
 import { router, useFocusEffect, type Href } from 'expo-router';
@@ -294,23 +297,20 @@ export default function FootprintMapScreen() {
     }
   }
 
-  if (loading) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><ActivityIndicator style={styles.loader} color={colors.primary} /></SafeAreaView>;
-  if (loadError) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><View style={[styles.header, { borderBottomColor: readingTheme.border }]}><Pressable hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable><Text style={[styles.title, { color: readingTheme.text }]}>足迹地图</Text><View style={styles.headerAction} /></View><View style={styles.failure}><Text style={[styles.failureTitle, { color: readingTheme.text }]}>足迹暂时没有加载出来</Text><Text style={[styles.failureText, { color: readingTheme.secondary }]}>地点记录仍保存在本机，请重新加载。</Text><Pressable onPress={() => void load()} style={styles.failureRetry}><Text style={styles.failureRetryText}>重新加载</Text></Pressable></View></SafeAreaView>;
+  if (loading) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><PageHeader title="足迹地图" /><PageLoading /></SafeAreaView>;
+  if (loadError) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><PageHeader title="足迹地图" /><LoadError title="足迹暂时没有加载出来" onRetry={() => void load()} /></SafeAreaView>;
 
   return <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <View style={[styles.header, { borderBottomColor: readingTheme.border }]}>
-      <Pressable hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable>
-      <Text style={[styles.title, { color: readingTheme.text }]}>足迹地图</Text>
-      <Pressable hitSlop={12} onPress={() => setViewMode((value) => value === 'map' ? 'list' : 'map')} style={styles.headerAction}>
-        <Text style={styles.headerActionText}>{viewMode === 'map' ? '地点列表' : '返回地图'}</Text>
-      </Pressable>
-    </View>
+    <PageHeader title="足迹地图" action={{
+      label: viewMode === 'map' ? '地点列表' : '返回地图',
+      onPress: () => setViewMode((value) => value === 'map' ? 'list' : 'map'),
+    }} />
 
     <View style={styles.summary}>
       <View style={styles.summaryRow}>
         <Pressable onPress={() => setRangePickerVisible(true)} style={[styles.rangeButton, { backgroundColor: readingTheme.surface }]}>
-          <Text style={styles.rangeButtonText}>{rangeLabel}</Text>
-          <View style={styles.rangeButtonChevron} />
+          <Text style={[styles.rangeButtonText, { color: readingTheme.accent }]}>{rangeLabel}</Text>
+          <View style={[styles.rangeButtonChevron, { borderColor: readingTheme.accent }]} />
         </Pressable>
         <Text style={[styles.summaryText, { color: readingTheme.secondary }]}>{regions.length} 片足迹 · {visibleEntries.length} 段时光</Text>
       </View>
@@ -319,18 +319,18 @@ export default function FootprintMapScreen() {
     {viewMode === 'list' && places.length ? <View style={styles.listShell}>
       <TextInput value={placeSearch} onChangeText={setPlaceSearch} placeholder="搜索地点" placeholderTextColor={readingTheme.secondary} style={[styles.placeSearch, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} />
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.listFilterScroll} contentContainerStyle={styles.listFilters}>
-        <Pressable onPress={() => setPlaceSort((value) => value === 'recent' ? 'visits' : 'recent')} style={[styles.listFilter, { backgroundColor: readingTheme.surface }]}><Text style={styles.listFilterText}>{placeSort === 'recent' ? '最近到访' : '到访最多'} ⇅</Text></Pressable>
+        <Pressable onPress={() => setPlaceSort((value) => value === 'recent' ? 'visits' : 'recent')} style={[styles.listFilter, { backgroundColor: readingTheme.surface }]}><Text style={[styles.listFilterText, { color: readingTheme.accent }]}>{placeSort === 'recent' ? '最近到访' : '到访最多'} ⇅</Text></Pressable>
       </ScrollView>
       {duplicateCount ? <Pressable onPress={() => router.push('/content-management' as Href)} style={[styles.duplicateNotice, { backgroundColor: readingTheme.surface }]}>
-        <View style={styles.duplicateNoticeCopy}><Text style={styles.duplicateNoticeTitle}>发现 {duplicateCount} 组相近地点</Text><Text style={[styles.duplicateNoticeText, { color: readingTheme.secondary }]}>可能是同一地点，只在确认后才会合并</Text></View>
-        <Text style={styles.duplicateNoticeArrow}>整理 ›</Text>
+        <View style={styles.duplicateNoticeCopy}><Text style={[styles.duplicateNoticeTitle, { color: readingTheme.accent }]}>发现 {duplicateCount} 组相近地点</Text><Text style={[styles.duplicateNoticeText, { color: readingTheme.secondary }]}>可能是同一地点，只在确认后才会合并</Text></View>
+        <Text style={[styles.duplicateNoticeArrow, { color: readingTheme.accent }]}>整理 ›</Text>
       </Pressable> : null}
       <FlatList data={listPlaces} keyExtractor={(place) => place.id} contentContainerStyle={styles.placeList} showsVerticalScrollIndicator={false} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7} ListEmptyComponent={<Text style={[styles.noPlaces, { color: readingTheme.secondary }]}>没有符合条件的地点</Text>} renderItem={({ item: place }) => {
           const preference = locationPreferences[place.name];
           return <Pressable onPress={() => router.push(`/location/${encodeURIComponent(place.name)}` as Href)} style={[styles.placeListRow, { backgroundColor: readingTheme.surface }]}>
-            <View style={styles.placeListIcon}><Text style={styles.placeListLeaf}>{preference?.favorite ? '★' : '🍃'}</Text></View>
+            <View style={[styles.placeListIcon, { backgroundColor: readingTheme.accentSoft }]}><Text style={[styles.placeListLeaf, { color: readingTheme.accent }]}>{preference?.favorite ? '★' : '🍃'}</Text></View>
             <View style={styles.placeListCopy}><View style={styles.placeListNameRow}><Text numberOfLines={1} style={[styles.placeListName, { color: readingTheme.text }]}>{place.name}</Text></View><Text style={[styles.placeListMeta, { color: readingTheme.secondary }]}>{place.entries.length} 次到访 · 最近 {shortDate(place.entries[0].occurredAt)}</Text></View>
-            <Text style={styles.placeListArrow}>›</Text>
+            <Text style={[styles.placeListArrow, { color: readingTheme.accent }]}>›</Text>
           </Pressable>;
         }} />
     </View> : viewMode === 'map' && places.length ? <View style={styles.mapShell}>
@@ -417,13 +417,13 @@ export default function FootprintMapScreen() {
     {selectedRegion && selectedRegionEntries.length ? <View style={[styles.placeCard, { backgroundColor: readingTheme.background, borderColor: readingTheme.border }]}>
       <View style={styles.placeHeader}><View style={styles.placeHeading}><Text numberOfLines={1} style={[styles.placeName, { color: readingTheme.text }]}>{selectedRegion.places.length === 1 ? selectedRegion.places[0].name : '一片熟悉的地方'}</Text><Text style={[styles.placeMeta, { color: readingTheme.secondary }]}>{selectedRegion.places.length > 1 ? `${selectedRegion.places.length} 个地点 · ${selectedRegionEntries.length} 段时光` : `${selectedRegionEntries.length} 次到访 · 最近 ${shortDate(selectedRegionEntries[0].occurredAt)}`}</Text></View><Pressable hitSlop={10} onPress={() => setSelectedRegion(null)}><Text style={[styles.close, { color: readingTheme.secondary }]}>×</Text></Pressable></View>
       {selectedRegion.places.length > 1 ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.regionPlaces}>
-        {selectedRegion.places.slice(0, 5).map((place) => <Pressable key={place.id} hitSlop={6} onPress={() => router.push(`/location/${encodeURIComponent(place.name)}` as Href)} style={[styles.regionPlace, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} style={styles.regionPlaceText}>{place.name}</Text></Pressable>)}
+        {selectedRegion.places.slice(0, 5).map((place) => <Pressable key={place.id} hitSlop={6} onPress={() => router.push(`/location/${encodeURIComponent(place.name)}` as Href)} style={[styles.regionPlace, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} style={[styles.regionPlaceText, { color: readingTheme.accent }]}>{place.name}</Text></Pressable>)}
       </ScrollView> : null}
       <Pressable onPress={() => router.push({ pathname: '/entry/[id]', params: { id: selectedRegionEntries[0].id } })} style={[styles.latestEntry, { backgroundColor: readingTheme.surface }]}>
-        <Text style={styles.entryDate}>最近一次 · {shortDate(selectedRegionEntries[0].occurredAt)}</Text>
+        <Text style={[styles.entryDate, { color: readingTheme.accent }]}>最近一次 · {shortDate(selectedRegionEntries[0].occurredAt)}</Text>
         <Text numberOfLines={1} style={[styles.latestEntryText, { color: readingBodyStyle.color, fontFamily: readingFontFamily, letterSpacing: readingBodyStyle.letterSpacing }]}>{selectedRegionEntries[0].content || '一段没有文字的时光'}</Text>
       </Pressable>
-      {selectedRegion.places.length === 1 ? <Pressable onPress={() => router.push(`/location/${encodeURIComponent(selectedRegion.places[0].name)}` as Href)} style={styles.placeDetailButton}><Text style={styles.placeDetailText}>查看这里的记录 ›</Text></Pressable> : null}
+      {selectedRegion.places.length === 1 ? <Pressable onPress={() => router.push(`/location/${encodeURIComponent(selectedRegion.places[0].name)}` as Href)} style={styles.placeDetailButton}><Text style={[styles.placeDetailText, { color: readingTheme.accent }]}>查看这里的记录 ›</Text></Pressable> : null}
     </View> : null}
 
     {viewMode === 'list' && missingCoordinates && !selectedRegion ? <View style={styles.pendingArea}>
@@ -432,7 +432,7 @@ export default function FootprintMapScreen() {
         onPress={() => setPendingVisible((value) => !value)}
         style={[styles.pendingToggle, { backgroundColor: readingTheme.surface }]}
       >
-        <View style={styles.pendingHeading}><Text style={styles.pendingTitle}>{missingCoordinates} 条记录等待点亮</Text><Text style={[styles.pendingHint, { color: readingTheme.secondary }]}>已有地点名称，但还缺少地图坐标</Text></View>
+        <View style={styles.pendingHeading}><Text style={[styles.pendingTitle, { color: readingTheme.accent }]}>{missingCoordinates} 条记录等待点亮</Text><Text style={[styles.pendingHint, { color: readingTheme.secondary }]}>已有地点名称，但还缺少地图坐标</Text></View>
         <Pressable disabled={backfilling} onPress={(event) => { event.stopPropagation(); setBackfillConfirmationVisible(true); }} style={styles.backfillButton}><Text style={styles.backfillText}>{backfilling ? '补全中…' : '智能补点'}</Text></Pressable>
         <View style={[styles.pendingChevron, pendingVisible && styles.pendingChevronOpen]} />
       </Pressable>
@@ -446,7 +446,7 @@ export default function FootprintMapScreen() {
             <Text numberOfLines={1} style={[styles.pendingLocation, { color: readingTheme.text }]}>⌖ {entry.locationName}</Text>
             <Text numberOfLines={1} style={[styles.pendingContent, { color: readingTheme.secondary }]}>{entry.content || shortDate(entry.occurredAt)}</Text>
           </View>
-          <Text style={styles.pendingAction}>去定位 ›</Text>
+          <Text style={[styles.pendingAction, { color: readingTheme.accent }]}>去定位 ›</Text>
         </Pressable>)}
         {missingCoordinates > pendingEntries.length ? <Text style={[styles.pendingMore, { color: readingTheme.secondary }]}>先显示最近 {pendingEntries.length} 条</Text> : null}
       </View> : null}
@@ -455,9 +455,9 @@ export default function FootprintMapScreen() {
       <ScrollView bounces={false} style={styles.rangePickerScroll} contentContainerStyle={styles.rangePicker} showsVerticalScrollIndicator={false}>
         <Text style={[styles.rangeTitle, { color: readingTheme.text }]}>查看哪段时光？</Text>
         <View style={styles.rangeChoices}>
-          <Pressable onPress={() => chooseYear(null)} style={[styles.rangeChoice, !selectedYear && !selectedMonth && !customRange && styles.rangeChoiceActive, { borderBottomColor: readingTheme.border }]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>全部时间</Text><Text style={styles.rangeChoiceMark}>{!selectedYear && !selectedMonth && !customRange ? '✓' : ''}</Text></Pressable>
-          <Pressable onPress={() => chooseYear(new Date().getFullYear())} style={[styles.rangeChoice, selectedYear === new Date().getFullYear() && styles.rangeChoiceActive, { borderBottomColor: readingTheme.border }]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>今年</Text><Text style={styles.rangeChoiceMark}>{selectedYear === new Date().getFullYear() ? '✓' : ''}</Text></Pressable>
-          <Pressable onPress={() => chooseMonth(localDateKey(new Date().toISOString()).slice(0, 7))} style={[styles.rangeChoice, selectedMonth === localDateKey(new Date().toISOString()).slice(0, 7) && styles.rangeChoiceActive, { borderBottomColor: readingTheme.border }]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>本月</Text><Text style={styles.rangeChoiceMark}>{selectedMonth === localDateKey(new Date().toISOString()).slice(0, 7) ? '✓' : ''}</Text></Pressable>
+          <Pressable onPress={() => chooseYear(null)} style={[styles.rangeChoice, !selectedYear && !selectedMonth && !customRange && styles.rangeChoiceActive, { borderBottomColor: readingTheme.border }]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>全部时间</Text><Text style={[styles.rangeChoiceMark, { color: readingTheme.accent }]}>{!selectedYear && !selectedMonth && !customRange ? '✓' : ''}</Text></Pressable>
+          <Pressable onPress={() => chooseYear(new Date().getFullYear())} style={[styles.rangeChoice, selectedYear === new Date().getFullYear() && styles.rangeChoiceActive, { borderBottomColor: readingTheme.border }]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>今年</Text><Text style={[styles.rangeChoiceMark, { color: readingTheme.accent }]}>{selectedYear === new Date().getFullYear() ? '✓' : ''}</Text></Pressable>
+          <Pressable onPress={() => chooseMonth(localDateKey(new Date().toISOString()).slice(0, 7))} style={[styles.rangeChoice, selectedMonth === localDateKey(new Date().toISOString()).slice(0, 7) && styles.rangeChoiceActive, { borderBottomColor: readingTheme.border }]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>本月</Text><Text style={[styles.rangeChoiceMark, { color: readingTheme.accent }]}>{selectedMonth === localDateKey(new Date().toISOString()).slice(0, 7) ? '✓' : ''}</Text></Pressable>
           <Pressable onPress={() => { setRangePickerVisible(false); setRangeStart(customRange?.start ?? ''); setRangeEnd(customRange?.end ?? ''); setRangeEditorVisible(true); }} style={[styles.rangeChoice, styles.rangeChoiceLast]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>自定义日期</Text><View style={styles.rangeChoiceChevron} /></Pressable>
         </View>
       </ScrollView>
@@ -467,7 +467,7 @@ export default function FootprintMapScreen() {
         <Text style={[styles.rangeTitle, { color: readingTheme.text }]}>自定义足迹时间</Text>
         <Text style={[styles.rangeHint, { color: readingTheme.secondary }]}>输入开始与结束日期</Text>
         <View style={styles.rangeInputs}><TextInput value={rangeStart} onChangeText={setRangeStart} placeholder="2026-01-01" placeholderTextColor={readingTheme.secondary} style={[styles.rangeInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Text style={[styles.rangeDash, { color: readingTheme.secondary }]}>至</Text><TextInput value={rangeEnd} onChangeText={setRangeEnd} placeholder="2026-12-31" placeholderTextColor={readingTheme.secondary} style={[styles.rangeInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /></View>
-        <View style={styles.rangeActions}><Pressable onPress={() => { setCustomRange(null); setRangeEditorVisible(false); }}><Text style={[styles.rangeCancel, { color: readingTheme.secondary }]}>清除</Text></Pressable><Pressable onPress={applyCustomRange}><Text style={styles.rangeSave}>查看足迹</Text></Pressable></View>
+        <View style={styles.rangeActions}><Pressable onPress={() => { setCustomRange(null); setRangeEditorVisible(false); }}><Text style={[styles.rangeCancel, { color: readingTheme.secondary }]}>清除</Text></Pressable><Pressable onPress={applyCustomRange}><Text style={[styles.rangeSave, { color: readingTheme.accent }]}>查看足迹</Text></Pressable></View>
       </Pressable></Pressable>
     </Modal>
     <AppDialog visible={Boolean(notice)} title={notice?.title ?? ''} message={notice?.message} onClose={() => setNotice(null)} actions={[{ label: '知道了', tone: 'primary', onPress: () => setNotice(null) }]} />
@@ -477,11 +477,7 @@ export default function FootprintMapScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 }, loader: { marginTop: 100 },
-  failure: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xxl }, failureTitle: { fontFamily: fonts.serif, fontSize: 18, fontWeight: '600' }, failureText: { marginTop: spacing.sm, fontSize: 11, lineHeight: 18, textAlign: 'center' }, failureRetry: { marginTop: spacing.lg, paddingHorizontal: spacing.xl, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.primary }, failureRetryText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth },
-  back: { color: colors.primary, fontSize: 13 }, title: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' },
-  headerAction: { minWidth: 52, minHeight: 36, alignItems: 'flex-end', justifyContent: 'center' }, headerActionText: { color: colors.primary, fontSize: 11, fontWeight: '700' },
+  safe: { flex: 1 },
   summary: { paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.sm },
   summaryRow: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
   rangeButton: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.md, borderRadius: radii.pill },

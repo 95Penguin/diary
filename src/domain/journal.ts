@@ -29,7 +29,8 @@ export type FootprintEntry = { id: string; content: string; occurredAt: string; 
 export type PendingFootprintEntry = Pick<FootprintEntry, 'id' | 'content' | 'occurredAt' | 'locationName'>;
 export type PendingLocationGroup = { locationName: string; count: number };
 export type JournalBackup = {
-  format: 'shishi-journal'; version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16; exportedAt: string; timezone: string;
+  format: 'shishi-journal'; version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17; exportedAt: string; timezone: string;
+  drafts?: Draft[];
   sleepRecords?: { id: string; nightDate: string; occurredAt: string; createdAt: string; updatedAt: string }[];
   sleepRecordDeletions?: { id: string; deletedAt: string }[];
   sleepHistoryCorrection?: { source: 'sleep-docx-20261027'; replacements: { legacyId: string; correctedId: string }[] };
@@ -104,10 +105,10 @@ export type JournalBackup = {
     exportLocationMode?: 'include' | 'hidden';
   };
 };
-export type ImportResult = { createdEntries: number; updatedEntries: number; createdFollowUps: number; updatedFollowUps: number; tags: number; createdSleepRecords?: number; updatedSleepRecords?: number };
-export type SearchMatchSource = 'content' | 'followUp' | 'tag';
-export type SearchResult = { entry: Entry; sources: SearchMatchSource[]; matchingFollowUp?: string; matchingFollowUpId?: string; matchingTag?: string };
-export type SearchResultSummary = { entry: Pick<Entry, 'id' | 'content' | 'occurredAt'>; sources: SearchMatchSource[]; matchingFollowUp?: string; matchingFollowUpId?: string; matchingTag?: string };
+export type ImportResult = { createdDrafts?: number; skippedDrafts?: number; createdEntries: number; updatedEntries: number; createdFollowUps: number; updatedFollowUps: number; tags: number; createdSleepRecords?: number; updatedSleepRecords?: number };
+export type SearchMatchSource = 'content' | 'followUp' | 'tag' | 'location';
+export type SearchResult = { entry: Entry; sources: SearchMatchSource[]; matchingLocation?: string; matchingFollowUp?: string; matchingFollowUpId?: string; matchingTag?: string };
+export type SearchResultSummary = { mediaCount: number; favorite: boolean; entry: Pick<Entry, 'id' | 'content' | 'occurredAt'>; sources: SearchMatchSource[]; matchingLocation?: string; matchingFollowUp?: string; matchingFollowUpId?: string; matchingTag?: string };
 export type DraftImage = { uri: string; width: number; height: number; mediaType?: JournalMediaType; pairedVideoUri?: string | null; duration?: number | null; thumbnailUri?: string | null };
 export type Draft = { id: string; content: string; occurredAt: string; createdAt: string; updatedAt: string; tags: string[]; mood: string | null; weather: string | null; images: DraftImage[]; locationName: string | null; latitude: number | null; longitude: number | null };
 export type EntryInput = { content: string; occurredAt: string; mood?: string | null; weather?: string | null; locationName?: string | null; latitude?: number | null; longitude?: number | null };

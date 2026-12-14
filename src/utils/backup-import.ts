@@ -45,8 +45,27 @@ export function parseJournalBackup(contents: string): JournalBackup {
   try { value = JSON.parse(contents); } catch { throw new Error('invalid-json'); }
   if (!value || typeof value !== 'object') throw new Error('invalid-backup');
   const backup = value as Partial<JournalBackup>;
-  if (backup.format !== 'shishi-journal' || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].some((version) => backup.version === version)) throw new Error('unsupported-backup');
+  if (backup.format !== 'shishi-journal' || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].some((version) => backup.version === version)) throw new Error('unsupported-backup');
   if (!Array.isArray(backup.entries) || !Array.isArray(backup.followUps) || !Array.isArray(backup.tags) || !Array.isArray(backup.images)) throw new Error('invalid-backup');
+  if (backup.version === 17) {
+    const drafts = backup.drafts;
+    if (!Array.isArray(drafts) || !drafts.every((draft, index) =>
+      draft && isString(draft.id) && Boolean(draft.id.trim()) && isString(draft.content)
+      && [draft.occurredAt, draft.createdAt, draft.updatedAt].every((date) => isString(date) && Number.isFinite(Date.parse(date)))
+      && isNullableString(draft.mood) && isNullableString(draft.weather) && isNullableString(draft.locationName)
+      && (draft.latitude === null || Number.isFinite(draft.latitude)) && (draft.longitude === null || Number.isFinite(draft.longitude))
+      && Array.isArray(draft.tags) && draft.tags.every(isString) && Array.isArray(draft.images)
+      && draft.images.every((image, position) => {
+        const base = 'media/drafts/' + index + '-' + position + '/';
+        const matches = (path: unknown, name: string) => isString(path) && path.startsWith(base + name + '.')
+          && /^[a-zA-Z0-9]+$/.test(path.slice((base + name + '.').length));
+        return image && matches(image.uri, 'primary') && (image.pairedVideoUri == null || matches(image.pairedVideoUri, 'paired'))
+          && (image.thumbnailUri == null || matches(image.thumbnailUri, 'thumbnail'))
+          && Number.isFinite(image.width) && Number.isFinite(image.height)
+          && isMediaType(image.mediaType) && isOptionalNullableNumber(image.duration);
+      })
+    ) || !hasUniqueIds(drafts)) throw new Error('invalid-backup');
+  } else if (backup.drafts !== undefined) throw new Error('invalid-backup');
   const validEntries = backup.entries.every((item) => item && isString(item.id) && isString(item.content) && isString(item.occurredAt) && isString(item.createdAt) && isString(item.updatedAt) && isNullableString(item.deletedAt));
   const validSleepRecords = backup.sleepRecords === undefined || (Array.isArray(backup.sleepRecords) && backup.sleepRecords.every((item) => item && isString(item.id) && isDateKey(item.nightDate) && isString(item.occurredAt) && !Number.isNaN(Date.parse(item.occurredAt)) && isString(item.createdAt) && isString(item.updatedAt)));
   const validSleepRecordDeletions = backup.sleepRecordDeletions === undefined || (Array.isArray(backup.sleepRecordDeletions) && backup.sleepRecordDeletions.every((item) => item && isString(item.id) && isString(item.deletedAt) && !Number.isNaN(Date.parse(item.deletedAt))));

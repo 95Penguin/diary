@@ -19,7 +19,7 @@ import { backfillVideoThumbnails } from '@/utils/video-thumbnail-cache';
 import { backfillImageThumbnails } from '@/utils/image-thumbnail-cache';
 import { AUTOMATIC_BACKUP_INTERVAL_MS, runAutomaticBackup } from '@/utils/automatic-backup';
 import { runAutomaticWebDavBackup } from '@/utils/automatic-webdav-backup';
-import { latestBackupAt, syncBackupReminder } from '@/utils/backup-reminder';
+import { syncBackupReminder } from '@/utils/backup-reminder';
 import { recordAppError } from '@/utils/app-error-log';
 import { getLastExportAt } from '@/database/journal-repository';
 import { finishStartupMetric, startupTimer } from '@/utils/startup-performance';
@@ -52,41 +52,30 @@ function RecoveringDatabaseProvider() {
     setGeneration((value) => value + 1);
   }), []);
   return <SQLiteProvider key={generation} databaseName="shishi.db" onInit={initializeDatabase} useSuspense>
-    <AppPreferencesProvider><AutomaticBackupGate /><AutomaticWebDavBackupGate /><BackupReminderGate /><AppLockGate><AppStack /></AppLockGate><AppDialogHost /></AppPreferencesProvider>
+    <AppPreferencesProvider><AutomaticBackupGate /><AutomaticWebDavBackupGate /><BackupReminderGate /><AppLockGate><AppStack /><AppDialogHost /></AppLockGate></AppPreferencesProvider>
   </SQLiteProvider>;
 }
 
 function BackupReminderGate() {
   const db = useSQLiteContext();
   const { preferences, ready } = useAppPreferences();
-  const current = useRef({ days: preferences.backupReminderDays, automatic: preferences.lastAutomaticBackupAt, webDav: preferences.lastWebDavBackupAt });
-  const running = useRef(false);
-  const pending = useRef(false);
+  const { backupReminderDays, lastBackupCheckAt } = preferences;
 
   useEffect(() => {
-    current.current = { days: preferences.backupReminderDays, automatic: preferences.lastAutomaticBackupAt, webDav: preferences.lastWebDavBackupAt };
-  }, [preferences.backupReminderDays, preferences.lastAutomaticBackupAt, preferences.lastWebDavBackupAt]);
-
-  useEffect(() => {
+    let active = true;
     async function check() {
       if (!ready) return;
-      if (running.current) { pending.current = true; return; }
-      running.current = true;
       try {
         const exportedAt = await getLastExportAt(db);
-        const latest = current.current;
-        await syncBackupReminder(latest.days, latestBackupAt(exportedAt, latest.automatic, latest.webDav));
+        if (active) await syncBackupReminder(backupReminderDays, exportedAt);
       } catch (error) {
         void recordAppError('backup.reminder-sync', error);
-      } finally {
-        running.current = false;
-        if (pending.current) { pending.current = false; void check(); }
       }
     }
     void check();
     const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') void check(); });
-    return () => subscription.remove();
-  }, [db, ready, preferences.backupReminderDays, preferences.lastAutomaticBackupAt, preferences.lastWebDavBackupAt]);
+    return () => { active = false; subscription.remove(); };
+  }, [db, ready, backupReminderDays, lastBackupCheckAt]);
   return null;
 }
 
@@ -111,13 +100,14 @@ function AutomaticBackupGate() {
         const result = await runAutomaticBackup(db, preferences.backupDirectoryUri);
         await updatePreferences({
           lastAutomaticBackupAt: result.now,
+          lastBackupSource: '自动备份',
           lastBackupCheckAt: result.now,
           lastBackupHealth: result.missingMedia ? 'warning' : 'healthy',
         });
       } catch (error) {
         void recordAppError('automatic-backup', error);
         const now = new Date().toISOString();
-        await updatePreferences({ lastBackupCheckAt: now, lastBackupHealth: 'failed' }).catch(() => undefined);
+        await updatePreferences({ lastBackupCheckAt: now, lastBackupSource: '自动备份', lastBackupHealth: 'failed' }).catch(() => undefined);
         console.warn('Automatic backup failed', error);
       } finally {
         running.current = false;
@@ -139,18 +129,26 @@ function AutomaticWebDavBackupGate() {
   const { preferences, ready, updatePreferences } = useAppPreferences();
   const running = useRef(false);
 
+  // Writing a status update must not trigger another upload after a failure.
+  const { automaticWebDavBackupEnabled, webDavServerUrl, webDavUsername, webDavDirectory,
+    lastWebDavBackupAt, webDavBackupIntervalDays, webDavWifiOnly, webDavBackupRetention } = preferences;
   useEffect(() => {
     async function check() {
-      if (!ready || running.current || !preferences.automaticWebDavBackupEnabled) return;
+      if (!ready || running.current || !automaticWebDavBackupEnabled) return;
       running.current = true;
       try {
-        const result = await runAutomaticWebDavBackup(db, preferences);
+        const result = await runAutomaticWebDavBackup(db, {
+          automaticWebDavBackupEnabled, webDavServerUrl, webDavUsername, webDavDirectory,
+          lastWebDavBackupAt, webDavBackupIntervalDays, webDavWifiOnly, webDavBackupRetention,
+        });
         if (result.status === 'uploaded') await updatePreferences({
           lastWebDavBackupAt: result.now,
+          lastBackupSource: '云备份',
           lastBackupCheckAt: result.now,
           lastBackupHealth: result.missingMedia ? 'warning' : 'healthy',
         });
       } catch (error) {
+        await updatePreferences({ lastBackupCheckAt: new Date().toISOString(), lastBackupSource: '云备份', lastBackupHealth: 'failed' }).catch(() => undefined);
         void recordAppError('webdav.automatic-backup', new Error(error instanceof Error ? error.message : 'webdav-unknown'));
       } finally { running.current = false; }
     }
@@ -158,7 +156,8 @@ function AutomaticWebDavBackupGate() {
     const task = InteractionManager.runAfterInteractions(() => { timer = setTimeout(() => void check(), 15_000); });
     const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') void check(); });
     return () => { task.cancel(); if (timer) clearTimeout(timer); subscription.remove(); };
-  }, [db, preferences, ready, updatePreferences]);
+  }, [db, ready, updatePreferences, automaticWebDavBackupEnabled, webDavServerUrl, webDavUsername, webDavDirectory,
+    lastWebDavBackupAt, webDavBackupIntervalDays, webDavWifiOnly, webDavBackupRetention]);
   return null;
 }
 

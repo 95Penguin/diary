@@ -1,5 +1,8 @@
+import { LoadError, PageLoading, PageState } from '@/components/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, InteractionManager, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { FlatList, InteractionManager, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Modal } from '@/components/ui/modal';
 import * as Sharing from 'expo-sharing';
 import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -192,18 +195,14 @@ export default function MediaLibraryScreen() {
   }
 
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <View style={[styles.header, { borderBottomColor: readingTheme.border }]}>
-      <Pressable accessibilityLabel="返回" hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable>
-      <Text style={[styles.title, { color: readingTheme.text }]}>媒体</Text>
-      <Text accessibilityLabel={`共 ${media.length} 个媒体`} style={[styles.total, { color: readingTheme.secondary }]}>{media.length || ''}</Text>
-    </View>
+    <PageHeader title="媒体" right={<Text accessibilityLabel={`共 ${media.length} 个媒体`} style={[styles.total, { color: readingTheme.secondary }]}>{media.length || ''}</Text>} />
     <View style={[styles.filters, { borderBottomColor: readingTheme.border }]}>
       {FILTERS.map((item) => <Pressable
         accessibilityRole="radio" accessibilityState={{ checked: filter === item.key }} key={item.key}
         onPress={() => setFilter(item.key)} style={[styles.filter, filter === item.key && styles.filterActive]}
       ><Text style={[styles.filterText, { color: readingTheme.secondary }, filter === item.key && styles.filterTextActive]}>{item.label}</Text></Pressable>)}
     </View>
-    {loading ? <ActivityIndicator color={colors.primary} style={styles.loader} /> : loadError ? <View style={styles.empty}><Text style={[styles.emptyTitle, { color: readingTheme.text }]}>媒体暂时没有加载出来</Text><Text style={[styles.emptyText, { color: readingTheme.secondary }]}>内容仍保存在本机，可以重新加载。</Text><PrimaryButton onPress={() => setReloadKey((value) => value + 1)} style={styles.retryButton}><ButtonLabel>重新加载</ButtonLabel></PrimaryButton></View> : rows.length ? <FlatList
+    {loading ? <PageLoading /> : loadError ? <LoadError title="媒体暂时没有加载出来" onRetry={() => setReloadKey((value) => value + 1)} /> : rows.length ? <FlatList
       ref={(instance) => { listRef.current = instance; }} data={rows} keyExtractor={(item) => item.key} showsVerticalScrollIndicator={false}
       onScrollToIndexFailed={({ index, averageItemLength }) => { listRef.current?.scrollToOffset({ offset: Math.max(0, index * averageItemLength), animated: false }); setTimeout(() => listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0 }), 120); }}
       contentContainerStyle={styles.list}
@@ -214,7 +213,7 @@ export default function MediaLibraryScreen() {
           key={`${medium.source}-${medium.id}`} onPress={() => openPreview(medium)}
         ><MediaThumbnail media={medium} allowRuntimeVideoPoster style={{ width: tileSize, height: tileSize, borderRadius: radii.sm }} /></Pressable>)}</View>}
       initialNumToRender={12} maxToRenderPerBatch={12} windowSize={7}
-    /> : <View style={styles.empty}><Text style={[styles.emptyTitle, { color: readingTheme.text }]}>{media.length ? '没有这类媒体' : '还没有图片或视频'}</Text><Text style={[styles.emptyText, { color: readingTheme.secondary }]}>{media.length ? '换一个筛选条件看看。' : '记录中的图片和视频会按月份出现在这里。'}</Text></View>}
+    /> : <PageState title={media.length ? '没有这类媒体' : '还没有图片或视频'} description={media.length ? '换一个筛选条件看看。' : '记录中的图片和视频会按月份出现在这里。'} />}
     <Modal visible={previewIndex !== null} animationType="fade" onRequestClose={closePreview}>
       <GestureHandlerRootView style={styles.viewer}>
         {previewIndex !== null ? <FlatList ref={viewerRef} horizontal pagingEnabled data={filtered} initialScrollIndex={previewIndex} keyExtractor={(medium) => `${medium.source}-${medium.id}`} getItemLayout={(_, index) => ({ index, length: width, offset: width * index })} initialNumToRender={1} maxToRenderPerBatch={3} windowSize={3} removeClippedSubviews showsHorizontalScrollIndicator={false} style={styles.viewerPager} onMomentumScrollEnd={(event) => { const index = Math.max(0, Math.min(filtered.length - 1, Math.round(event.nativeEvent.contentOffset.x / width))); const item = filtered[index]; closeDetails(); selectedPreviewKeyRef.current = item ? `${item.source}:${item.id}` : null; setPreviewIndex(index); }} onScrollToIndexFailed={({ index }) => requestAnimationFrame(() => setPreviewIndex(index))} renderItem={({ item: medium }) => <View style={[styles.viewerPage, { width }]}><MediaViewer media={medium} onPress={() => setViewerChromeVisible((visible) => !visible)} /></View>} /> : null}
@@ -245,18 +244,14 @@ function formatDateTime(value: string) {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth },
-  back: { color: colors.primary, fontSize: 13 }, title: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, total: { width: 42, fontSize: 11, textAlign: 'right' },
+  safe: { flex: 1 }, total: { width: 42, fontSize: 11, textAlign: 'right' },
   filters: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth },
   filter: { minWidth: 58, alignItems: 'center', paddingHorizontal: spacing.md, paddingVertical: 7, borderRadius: radii.pill }, filterActive: { backgroundColor: colors.primarySoft },
-  filterText: { fontSize: 12 }, filterTextActive: { color: colors.primary, fontWeight: '700' },
-  loader: { flex: 1 }, list: { paddingHorizontal: spacing.md, paddingBottom: spacing.xxxl },
+  filterText: { fontSize: 12 }, filterTextActive: { color: colors.primary, fontWeight: '700' }, list: { paddingHorizontal: spacing.md, paddingBottom: spacing.xxxl },
   monthHeader: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: spacing.sm, paddingBottom: 6 }, monthButton: { minHeight: 36, justifyContent: 'center' }, month: { fontFamily: fonts.serif, fontSize: 16, fontWeight: '600' }, monthCount: { fontSize: 10, lineHeight: 14 },
   mediaRow: { flexDirection: 'row', marginBottom: 4 },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xxl }, emptyTitle: { fontFamily: fonts.serif, fontSize: 18, fontWeight: '600' }, emptyText: { marginTop: spacing.sm, fontSize: 12, textAlign: 'center' }, retryButton: { marginTop: spacing.lg },
   viewer: { flex: 1, backgroundColor: '#101411' }, viewerPager: { flex: 1 }, viewerPage: { flex: 1 }, viewerTop: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.lg, paddingBottom: spacing.md, backgroundColor: '#00000066' },
-  viewerButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: '#FFFFFF22' }, viewerButtonText: { color: '#FFFFFF', fontSize: 30, lineHeight: 34, fontWeight: '300' }, infoButtonText:{color:'#FFFFFF',fontFamily:fonts.serif,fontSize:18,fontWeight:'700'}, viewerHeading: { flex: 1, alignItems: 'center' }, viewerDateTime: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' }, viewerCount: { marginTop: 2, color: '#FFFFFFCC', fontSize: 10, fontWeight: '600' }, viewerTopSpacer: { width: 40 },
+  viewerButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: '#FFFFFF22' }, viewerButtonText: { color: '#FFFFFF', fontSize: 30, lineHeight: 34, fontWeight: '300' }, infoButtonText:{color:'#FFFFFF',fontFamily:fonts.serif,fontSize:18,fontWeight:'700'}, viewerHeading: { flex: 1, alignItems: 'center' }, viewerDateTime: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' }, viewerCount: { marginTop: 2, color: '#FFFFFFCC', fontSize: 10, fontWeight: '600' },
   viewerBottom: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.md, paddingHorizontal: spacing.lg, paddingTop: spacing.md, backgroundColor: '#00000088' }, viewerCaption: { flex: 1 }, viewerSource: { marginBottom: 3, color: '#FFFFFFB3', fontSize: 10, fontWeight: '700' }, viewerDescription: { color: '#FFFFFFE6', fontSize: 13, lineHeight: 20 },
   openEntry: { flexShrink: 0, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: '#FFFFFFE8' }, openEntryText: { color: colors.text, fontSize: 11, fontWeight: '700' },
   detailSheet:{paddingHorizontal:spacing.xl},detailHeader:{height:52,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},detailTitle:{fontFamily:fonts.serif,fontSize:18,fontWeight:'700'},detailClose:{fontSize:26},detailScroll:{flex:1},detailBody:{paddingBottom:spacing.md},detailRow:{minHeight:43,flexDirection:'row',alignItems:'center',justifyContent:'space-between',borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:'#00000012'},detailLabel:{fontSize:12},detailValue:{fontSize:12,fontWeight:'600'},missingHint:{marginTop:spacing.md,color:colors.danger,fontSize:10,lineHeight:17},secondaryButton:{marginTop:spacing.xl},removeButton:{marginTop:spacing.xl},shareButton:{marginTop:spacing.md},

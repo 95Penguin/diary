@@ -1,3 +1,5 @@
+import { SectionTitle, settingsLayout, SettingChoice, SettingRow } from '@/components/ui/settings';
+import { PageHeader } from '@/components/ui/page-header';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -5,10 +7,11 @@ import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { File } from 'expo-file-system';
 
-import { createJournalExport, saveLastExportAt } from '@/database/journal-repository';
+import { recordVerifiedBackup } from '@/database/journal-repository';
 import { useAppPreferences } from '@/preferences/app-preferences';
-import { colors, fonts, radii, spacing } from '@/theme/tokens';
-import { createZipBackupFile, inspectZipBackupFile } from '@/utils/backup-zip';
+import { colors, radii, spacing } from '@/theme/tokens';
+import { backupIssue } from '@/utils/backup-options';
+import { verifiedBackup } from '@/utils/verified-backup';
 import { withBackupOperation } from '@/utils/backup-operation';
 import { formatShortDateTime } from '@/utils/date';
 import { recordAppError } from '@/utils/app-error-log';
@@ -106,12 +109,9 @@ export default function WebDavBackupScreen() {
     try {
       await persistConfig();
       const completed = await withBackupOperation(async () => {
-        const source = await createJournalExport(db);
-        const archive = await createZipBackupFile(source);
+        const archive = await verifiedBackup(db);
         try {
-          const inspected = await inspectZipBackupFile(archive.uri);
-          if (inspected.entries.length !== source.entries.length || inspected.followUps.length !== source.followUps.length) throw new Error('backup-verification-failed');
-          setMessage('备份已验证，正在上传到云盘…');
+          setMessage(archive.encrypted ? '已验证加密 ZIP，正在上传到云盘…' : '备份已验证，正在上传到云盘…');
           const now = new Date().toISOString();
           const stamp = `${now.replace(/[-:]/g, '').replace('T', '-').slice(0, 15)}-${now.slice(20, 23)}`;
           let displayedProgress = -1;
@@ -122,7 +122,7 @@ export default function WebDavBackupScreen() {
               setMessage(`正在上传到云盘… ${percent}%`);
             }
           });
-          if (preferences.webDavBackupRetention) {
+          if (!archive.missingMedia && preferences.webDavBackupRetention) {
             try {
               const files = await listWebDavBackups(config());
               for (const file of files.slice(preferences.webDavBackupRetention)) await deleteWebDavBackup(config(), file.filename, file.segmented);
@@ -135,15 +135,16 @@ export default function WebDavBackupScreen() {
           }
         }
       });
-      await saveLastExportAt(db, completed.now);
-      await updatePreferences({ lastWebDavBackupAt: completed.now, lastBackupCheckAt: completed.now, lastBackupHealth: completed.archive.missingMedia ? 'warning' : 'healthy' });
+      await recordVerifiedBackup(db, completed.now, completed.archive.missingMedia);
+      await updatePreferences({ lastWebDavBackupAt: completed.now, lastBackupCheckAt: completed.now, lastBackupSource: '云备份', lastBackupHealth: completed.archive.missingMedia ? 'warning' : 'healthy' });
       setMessage(completed.archive.missingMedia
         ? `已上传 ${formatBytes(completed.result.size)}，但有 ${completed.archive.missingMedia} 个本地媒体文件缺失`
-        : `云备份完成：${completed.result.filename}（${formatBytes(completed.result.size)}）`);
+        : `云备份完成${completed.archive.encrypted ? '（已加密）' : ''}：${completed.result.filename}（${formatBytes(completed.result.size)}）`);
       await refreshList(true);
     } catch (error) {
+      await updatePreferences({ lastBackupCheckAt: new Date().toISOString(), lastBackupSource: '云备份', lastBackupHealth: 'failed' }).catch(() => undefined);
       void recordAppError('webdav.upload', new Error(error instanceof Error ? error.message : 'webdav-unknown'));
-      setMessage(error instanceof Error && error.message === 'backup-verification-failed' ? '本地备份验证失败，未上传任何文件' : errorMessage(error));
+      setMessage(backupIssue(error) ?? errorMessage(error));
     } finally { setWorking(null); }
   }
 
@@ -154,7 +155,6 @@ export default function WebDavBackupScreen() {
     try {
       const downloaded = await downloadWebDavBackup(config(), file.filename, file.segmented);
       downloadedUri = downloaded.uri;
-      await inspectZipBackupFile(downloaded.uri);
       router.push({ pathname: '/backup', params: { cloudBackupUri: downloaded.uri } });
       downloadedUri = null;
     } catch (error) {
@@ -207,27 +207,33 @@ export default function WebDavBackupScreen() {
   }
 
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]} edges={['top', 'bottom']}>
-    <View style={[styles.header, { borderBottomColor: readingTheme.border }]}><Pressable hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable><Text style={[styles.title, { color: readingTheme.text }]}>WebDAV 云备份</Text><View style={styles.headerSpace} /></View>
-    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-      <Text style={[styles.sectionTitle, styles.firstSectionTitle, { color: readingTheme.secondary }]}>云盘账号</Text>
+    <PageHeader title="WebDAV 云备份" />
+    <ScrollView contentContainerStyle={settingsLayout.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      <SectionTitle first>云盘账号</SectionTitle>
       <View style={[styles.form, { backgroundColor: readingTheme.surface }]}>
         <Text style={[styles.label, { color: readingTheme.secondary }]}>WebDAV 服务器</Text><TextInput autoCapitalize="none" autoCorrect={false} keyboardType="url" value={serverUrl} onChangeText={setServerUrl} placeholder="https://dav.example.com/dav/" placeholderTextColor={readingTheme.secondary} style={[styles.input, { color: readingTheme.text, borderColor: readingTheme.border }]} />
         <Text style={[styles.label, { color: readingTheme.secondary }]}>账号</Text><TextInput autoCapitalize="none" autoCorrect={false} value={username} onChangeText={setUsername} placeholder="WebDAV 账号" placeholderTextColor={readingTheme.secondary} style={[styles.input, { color: readingTheme.text, borderColor: readingTheme.border }]} />
         <Text style={[styles.label, { color: readingTheme.secondary }]}>应用密码</Text><TextInput editable={passwordLoaded} autoCapitalize="none" autoCorrect={false} secureTextEntry value={password} onChangeText={setPassword} placeholder={passwordLoaded ? 'WebDAV 应用密码' : '正在读取…'} placeholderTextColor={readingTheme.secondary} style={[styles.input, { color: readingTheme.text, borderColor: readingTheme.border }]} />
         <Text style={[styles.label, { color: readingTheme.secondary }]}>云端目录</Text><TextInput autoCapitalize="none" autoCorrect={false} value={directory} onChangeText={setDirectory} placeholder="拾时备份" placeholderTextColor={readingTheme.secondary} style={[styles.input, { color: readingTheme.text, borderColor: readingTheme.border }]} />
-        <Text style={[styles.securityHint, { color: readingTheme.secondary }]}>密码保存在系统加密存储中，不会写入数据库、备份或诊断信息。</Text>
+        <Text style={[styles.securityHint, { color: readingTheme.secondary }]}>网盘密码保存在系统安全存储中。ZIP 密码和草稿选项在「备份与导出」中单独设置。</Text>
       </View>
-      <Pressable disabled={Boolean(working) || !passwordLoaded} onPress={() => void testConnection()} style={({ pressed }) => [styles.secondaryButton, { borderColor: readingTheme.border }, (pressed || working) && styles.pressed]}>{working === 'test' ? <ActivityIndicator color={colors.primary} /> : <Text style={styles.secondaryText}>保存并测试连接</Text>}</Pressable>
+      <Pressable disabled={Boolean(working) || !passwordLoaded} onPress={() => void testConnection()} style={({ pressed }) => [styles.secondaryButton, { borderColor: readingTheme.border }, (pressed || working) && styles.pressed]}>{working === 'test' ? <ActivityIndicator color={readingTheme.accent} /> : <Text style={[styles.secondaryText, { color: readingTheme.accent }]}>保存并测试连接</Text>}</Pressable>
       <Pressable disabled={Boolean(working) || !passwordLoaded} onPress={() => void uploadBackup()} style={({ pressed }) => [styles.primaryButton, (pressed || working) && styles.pressed]}>{working === 'upload' ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.primaryText}>立即备份到云端</Text>}</Pressable>
-      {preferences.lastWebDavBackupAt ? <Text style={[styles.lastBackup, { color: readingTheme.secondary }]}>最近成功：{formatShortDateTime(preferences.lastWebDavBackupAt)}</Text> : null}
-      {message ? <Text style={[styles.message, { color: message.includes('失败') || message.includes('不正确') || message.includes('不足') ? colors.danger : colors.primary }]}>{message}</Text> : null}
-      <Text style={[styles.sectionTitle, { color: readingTheme.secondary }]}>自动备份</Text>
-      <Pressable accessibilityRole="switch" accessibilityState={{ checked: preferences.automaticWebDavBackupEnabled }} onPress={() => void toggleAutomaticBackup()} style={[styles.settingRow, { backgroundColor: readingTheme.surface }]}><View style={styles.settingCopy}><Text style={[styles.settingTitle, { color: readingTheme.text }]}>自动云备份</Text><Text style={[styles.settingHint, { color: readingTheme.secondary }]}>打开应用或回到前台时检查，不会自动恢复</Text></View><View style={[styles.switchTrack, preferences.automaticWebDavBackupEnabled && styles.switchTrackActive]}><View style={[styles.switchThumb, preferences.automaticWebDavBackupEnabled && styles.switchThumbActive]} /></View></Pressable>
-      <Pressable accessibilityRole="switch" accessibilityState={{ checked: preferences.webDavWifiOnly }} onPress={() => void updatePreferences({ webDavWifiOnly: !preferences.webDavWifiOnly })} style={[styles.settingRow, { backgroundColor: readingTheme.surface }]}><View style={styles.settingCopy}><Text style={[styles.settingTitle, { color: readingTheme.text }]}>仅 Wi‑Fi 上传</Text><Text style={[styles.settingHint, { color: readingTheme.secondary }]}>关闭后可能消耗较多移动流量</Text></View><View style={[styles.switchTrack, preferences.webDavWifiOnly && styles.switchTrackActive]}><View style={[styles.switchThumb, preferences.webDavWifiOnly && styles.switchThumbActive]} /></View></Pressable>
-      <View style={[styles.choiceCard, { backgroundColor: readingTheme.surface }]}><Text style={[styles.settingTitle, { color: readingTheme.text }]}>备份频率</Text><View style={styles.choices}>{([1, 3, 7] as const).map((days) => <Pressable key={days} onPress={() => void updatePreferences({ webDavBackupIntervalDays: days })} style={[styles.choice, preferences.webDavBackupIntervalDays === days && styles.choiceActive]}><Text style={[styles.choiceText, preferences.webDavBackupIntervalDays === days && styles.choiceTextActive]}>{days === 1 ? '每天' : `${days} 天`}</Text></Pressable>)}</View></View>
-      <View style={[styles.choiceCard, { backgroundColor: readingTheme.surface }]}><Text style={[styles.settingTitle, { color: readingTheme.text }]}>云端保留</Text><View style={styles.choices}>{([5, 10, 20, 0] as const).map((count) => <Pressable key={count} onPress={() => void updatePreferences({ webDavBackupRetention: count })} style={[styles.choice, preferences.webDavBackupRetention === count && styles.choiceActive]}><Text style={[styles.choiceText, preferences.webDavBackupRetention === count && styles.choiceTextActive]}>{count ? `${count} 份` : '不清理'}</Text></Pressable>)}</View></View>
-      <View style={styles.cloudHeader}><Text style={[styles.sectionTitle, styles.cloudTitle, { color: readingTheme.secondary }]}>云端备份</Text><Pressable disabled={listLoading || Boolean(working)} onPress={() => void refreshList()}><Text style={styles.refreshText}>{listLoading ? '读取中…' : '刷新'}</Text></Pressable></View>
-      {cloudFiles.length ? <View style={styles.cloudList}>{cloudFiles.map((file) => <View key={file.filename} style={[styles.cloudRow, { backgroundColor: readingTheme.surface }]}><View style={styles.cloudCopy}><Text numberOfLines={1} style={[styles.cloudName, { color: readingTheme.text }]}>{file.filename}</Text><Text style={[styles.cloudMeta, { color: readingTheme.secondary }]}>{formatBytes(file.size)}{file.segmented ? ' · 分卷备份' : ''}{file.modifiedAt ? ` · ${formatShortDateTime(file.modifiedAt)}` : ''}</Text></View><Pressable disabled={Boolean(working)} onPress={() => void restoreCloudBackup(file)} style={styles.cloudAction}><Text style={styles.cloudActionText}>验证恢复</Text></Pressable><Pressable disabled={Boolean(working)} hitSlop={8} onPress={() => setPendingDelete(file)}><Text style={styles.deleteText}>删除</Text></Pressable></View>)}</View> : <Text style={[styles.emptyCloud, { color: readingTheme.secondary }]}>{passwordLoaded && password ? '点击“刷新”查看云端备份' : '设置并测试连接后即可查看'}</Text>}
+      {preferences.lastWebDavBackupAt ? <Text style={[styles.lastBackup, { color: readingTheme.secondary }]}>最近上传：{formatShortDateTime(preferences.lastWebDavBackupAt)}</Text> : null}
+      {message ? <Text style={[styles.message, { color: message.includes('失败') || message.includes('不正确') || message.includes('不足') ? readingTheme.danger : readingTheme.accent }]}>{message}</Text> : null}
+      <SectionTitle>自动备份</SectionTitle>
+      <View style={settingsLayout.group}>
+        <SettingRow title="自动云备份" description="打开应用或回到前台时检查，不会自动恢复"
+          checked={preferences.automaticWebDavBackupEnabled} onPress={() => void toggleAutomaticBackup()} />
+        <SettingRow title="仅 Wi‑Fi 上传" description="关闭后可能消耗较多移动流量" checked={preferences.webDavWifiOnly}
+          onPress={() => void updatePreferences({ webDavWifiOnly: !preferences.webDavWifiOnly })} />
+        <SettingChoice title="备份频率" value={preferences.webDavBackupIntervalDays} options={[[1, '每天'], [3, '3 天'], [7, '7 天']]}
+          onChange={(webDavBackupIntervalDays) => void updatePreferences({ webDavBackupIntervalDays })} />
+        <SettingChoice title="云端保留" value={preferences.webDavBackupRetention} options={[[5, '5 份'], [10, '10 份'], [20, '20 份'], [0, '不清理']]}
+          onChange={(webDavBackupRetention) => void updatePreferences({ webDavBackupRetention })} />
+      </View>
+      <View style={styles.cloudHeader}><Text accessibilityRole="header" style={[styles.cloudTitle, { color: readingTheme.secondary }]}>云端备份</Text><Pressable disabled={listLoading || Boolean(working)} onPress={() => void refreshList()}><Text style={[styles.refreshText, { color: readingTheme.accent }]}>{listLoading ? '读取中…' : '刷新'}</Text></Pressable></View>
+      {cloudFiles.length ? <View style={styles.cloudList}>{cloudFiles.map((file) => <View key={file.filename} style={[styles.cloudRow, { backgroundColor: readingTheme.surface }]}><View style={styles.cloudCopy}><Text numberOfLines={1} style={[styles.cloudName, { color: readingTheme.text }]}>{file.filename}</Text><Text style={[styles.cloudMeta, { color: readingTheme.secondary }]}>{formatBytes(file.size)}{file.segmented ? ' · 分卷备份' : ''}{file.modifiedAt ? ` · ${formatShortDateTime(file.modifiedAt)}` : ''}</Text></View><Pressable disabled={Boolean(working)} onPress={() => void restoreCloudBackup(file)} style={[styles.cloudAction, { backgroundColor: readingTheme.accentSoft }]}><Text style={[styles.cloudActionText, { color: readingTheme.accent }]}>验证恢复</Text></Pressable><Pressable disabled={Boolean(working)} hitSlop={8} onPress={() => setPendingDelete(file)}><Text style={[styles.deleteText, { color: readingTheme.danger }]}>删除</Text></Pressable></View>)}</View> : <Text style={[styles.emptyCloud, { color: readingTheme.secondary }]}>{passwordLoaded && password ? '点击“刷新”查看云端备份' : '设置并测试连接后即可查看'}</Text>}
       <Pressable disabled={Boolean(working)} onPress={() => void clearSettings()} style={styles.clearButton}><Text style={[styles.clearText, { color: readingTheme.secondary }]}>清除本机 WebDAV 设置</Text></Pressable>
     </ScrollView>
     <AppDialog visible={Boolean(pendingDelete)} title="删除这份云端备份？" message={pendingDelete?.filename} onClose={() => setPendingDelete(null)} actions={[{ label: '取消', onPress: () => setPendingDelete(null) }, { label: '删除', tone: 'danger', onPress: () => void removeCloudBackup() }]} />
@@ -235,9 +241,7 @@ export default function WebDavBackupScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 }, header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth }, back: { color: colors.primary, fontSize: 13 }, title: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, headerSpace: { width: 42 },
-  content: { paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.xxxl }, sectionTitle: { marginTop: spacing.xl, marginBottom: spacing.sm, fontSize: 11 }, firstSectionTitle: { marginTop: 0 }, form: { padding: spacing.lg, borderRadius: radii.lg }, label: { marginTop: spacing.sm, marginBottom: 5, fontSize: 11 }, input: { height: 44, paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.md, fontSize: 12 }, securityHint: { marginTop: spacing.md, fontSize: 10, lineHeight: 16 },
-  secondaryButton: { height: 44, alignItems: 'center', justifyContent: 'center', marginTop: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.pill }, secondaryText: { color: colors.primary, fontSize: 12, fontWeight: '700' }, primaryButton: { height: 46, alignItems: 'center', justifyContent: 'center', marginTop: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.primary }, primaryText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' }, pressed: { opacity: 0.62 }, lastBackup: { marginTop: spacing.md, fontSize: 11, textAlign: 'center' }, message: { marginTop: spacing.sm, fontSize: 11, lineHeight: 17, textAlign: 'center' }, clearButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: spacing.xl }, clearText: { fontSize: 11 },
-  cloudHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.xl, marginBottom: spacing.sm }, cloudTitle: { marginTop: 0, marginBottom: 0 }, refreshText: { color: colors.primary, fontSize: 11, fontWeight: '700' }, cloudList: { gap: spacing.sm }, cloudRow: { minHeight: 62, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, borderRadius: radii.md }, cloudCopy: { flex: 1, minWidth: 0 }, cloudName: { fontSize: 11, fontWeight: '600' }, cloudMeta: { marginTop: 3, fontSize: 10 }, cloudAction: { minHeight: 32, justifyContent: 'center', paddingHorizontal: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.primarySoft }, cloudActionText: { color: colors.primary, fontSize: 10, fontWeight: '700' }, deleteText: { color: colors.danger, fontSize: 10 }, emptyCloud: { paddingVertical: spacing.lg, textAlign: 'center', fontSize: 11 },
-  settingRow: { minHeight: 62, flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginBottom: spacing.sm, padding: spacing.md, borderRadius: radii.md }, settingCopy: { flex: 1 }, settingTitle: { fontSize: 12, fontWeight: '600' }, settingHint: { marginTop: 3, fontSize: 10, lineHeight: 15 }, switchTrack: { width: 44, height: 26, justifyContent: 'center', paddingHorizontal: 3, borderRadius: 13, backgroundColor: colors.border }, switchTrackActive: { backgroundColor: colors.primary }, switchThumb: { width: 20, height: 20, borderRadius: 10, backgroundColor: '#FFFFFF' }, switchThumbActive: { alignSelf: 'flex-end' }, choiceCard: { marginBottom: spacing.sm, padding: spacing.md, borderRadius: radii.md }, choices: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm }, choice: { minHeight: 30, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radii.pill, backgroundColor: colors.background }, choiceActive: { backgroundColor: colors.primary }, choiceText: { color: colors.primary, fontSize: 10, fontWeight: '600' }, choiceTextActive: { color: '#FFFFFF' },
+  safe: { flex: 1 }, form: { padding: spacing.lg, borderRadius: radii.lg }, label: { marginTop: spacing.sm, marginBottom: 5, fontSize: 11 }, input: { minHeight: 44, paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.md, fontSize: 12 }, securityHint: { marginTop: spacing.md, fontSize: 10, lineHeight: 16 },
+  secondaryButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.pill }, secondaryText: { color: colors.primary, fontSize: 12, fontWeight: '700' }, primaryButton: { minHeight: 46, alignItems: 'center', justifyContent: 'center', marginTop: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.primary }, primaryText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' }, pressed: { opacity: 0.62 }, lastBackup: { marginTop: spacing.md, fontSize: 11, textAlign: 'center' }, message: { marginTop: spacing.sm, fontSize: 11, lineHeight: 17, textAlign: 'center' }, clearButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: spacing.xl }, clearText: { fontSize: 11 },
+  cloudHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.xl, marginBottom: spacing.sm }, cloudTitle: { fontSize: 12, lineHeight: 18, fontWeight: '600' }, refreshText: { color: colors.primary, fontSize: 11, fontWeight: '700' }, cloudList: { gap: spacing.sm }, cloudRow: { minHeight: 62, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, borderRadius: radii.md }, cloudCopy: { flex: 1, minWidth: 0 }, cloudName: { fontSize: 11, fontWeight: '600' }, cloudMeta: { marginTop: 3, fontSize: 10 }, cloudAction: { minHeight: 40, justifyContent: 'center', paddingHorizontal: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.primarySoft }, cloudActionText: { color: colors.primary, fontSize: 11, fontWeight: '700' }, deleteText: { color: colors.danger, fontSize: 11 }, emptyCloud: { paddingVertical: spacing.lg, textAlign: 'center', fontSize: 11 },
 });

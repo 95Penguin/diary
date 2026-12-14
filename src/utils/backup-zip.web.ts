@@ -1,6 +1,7 @@
 import { strToU8, zipSync, type Zippable } from 'fflate';
 
 import type { JournalBackup } from '@/domain/journal';
+import { draftMediaCount, mapDraftMedia } from './backup-drafts';
 import { readBackupArchive } from '@/utils/backup-archive-validation';
 import { parseJournalBackup } from '@/utils/backup-import';
 import { persistJournalImageBytes } from '@/utils/image-storage';
@@ -15,7 +16,10 @@ function extensionFor(uri: string | null | undefined, fallback: string) {
 async function readUri(uri: string | null | undefined) {
   if (!uri) return null;
   try {
-    return new Uint8Array(await (await fetch(uri)).arrayBuffer());
+    const response = await fetch(uri);
+    if (!response.ok) return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return bytes.byteLength ? bytes : null;
   } catch {
     return null;
   }
@@ -24,7 +28,7 @@ async function readUri(uri: string | null | undefined) {
 export async function createZipBackup(backup: JournalBackup, onProgress?: ZipBackupProgress) {
   const files: Zippable = {};
   const hasAvatar = Boolean(backup.appPreferences?.avatarLocalUri);
-  const total = backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
+  const total = draftMediaCount(backup) + backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
   let completed = 0;
   let missingMedia = 0;
   async function archiveItem<T extends BackupMedia>(item: T, group: string): Promise<T> {
@@ -47,6 +51,7 @@ export async function createZipBackup(backup: JournalBackup, onProgress?: ZipBac
   for (const item of backup.followUpImages ?? []) followUpImages.push(await archiveItem(item, 'follow-ups'));
   const timeCapsuleImages = [] as NonNullable<JournalBackup['timeCapsuleImages']>;
   for (const item of backup.timeCapsuleImages ?? []) timeCapsuleImages.push(await archiveItem(item, 'time-capsules'));
+  const drafts = await mapDraftMedia(backup.drafts, 'pack', (item) => archiveItem(item, 'drafts'));
   let appPreferences = backup.appPreferences;
   if (appPreferences?.avatarLocalUri) {
     const avatarPath = `profile/avatar${extensionFor(appPreferences.avatarLocalUri, '.jpg')}`;
@@ -55,11 +60,12 @@ export async function createZipBackup(backup: JournalBackup, onProgress?: ZipBac
     completed += 1; onProgress?.(completed, total);
     appPreferences = { ...appPreferences, avatarLocalUri: avatar ? avatarPath : null, avatarDataBase64: undefined, avatarMimeType: undefined };
   }
-  files['backup.json'] = [strToU8(JSON.stringify({ ...backup, images, followUpImages, timeCapsuleImages, appPreferences })), { level: 6 }];
+  files['backup.json'] = [strToU8(JSON.stringify({ ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences })), { level: 6 }];
   return { bytes: zipSync(files), missingMedia };
 }
 
-export async function createZipBackupFile(backup: JournalBackup, onProgress?: ZipBackupProgress) {
+export async function createZipBackupFile(backup: JournalBackup, onProgress?: ZipBackupProgress, password?: string) {
+  if (password !== undefined) throw new Error('backup-encryption-unavailable');
   const archive = await createZipBackup(backup, onProgress);
   const blob = new Blob([archive.bytes as BlobPart], { type: 'application/zip' });
   return { uri: URL.createObjectURL(blob), size: archive.bytes.byteLength, missingMedia: archive.missingMedia };
@@ -76,7 +82,7 @@ export function inspectZipBackup(bytes: Uint8Array) {
 export async function materializeZipBackup(bytes: Uint8Array, onProgress?: ZipBackupProgress) {
   const { files, backup } = readZip(bytes);
   const hasAvatar = Boolean(backup.appPreferences?.avatarLocalUri);
-  const total = backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
+  const total = draftMediaCount(backup) + backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
   let completed = 0;
   async function restoreItem<T extends BackupMedia>(item: T): Promise<T> {
     const primary = item.localUri ? files[item.localUri] : null;
@@ -94,6 +100,7 @@ export async function materializeZipBackup(bytes: Uint8Array, onProgress?: ZipBa
   for (const item of backup.followUpImages ?? []) followUpImages.push(await restoreItem(item));
   const timeCapsuleImages = [] as NonNullable<JournalBackup['timeCapsuleImages']>;
   for (const item of backup.timeCapsuleImages ?? []) timeCapsuleImages.push(await restoreItem(item));
+  const drafts = await mapDraftMedia(backup.drafts, 'restore', restoreItem);
   let appPreferences = backup.appPreferences;
   if (appPreferences?.avatarLocalUri) {
     const avatarPath = appPreferences.avatarLocalUri;
@@ -103,7 +110,7 @@ export async function materializeZipBackup(bytes: Uint8Array, onProgress?: ZipBa
     completed += 1; onProgress?.(completed, total);
     appPreferences = { ...appPreferences, avatarLocalUri };
   }
-  return { backup: { ...backup, images, followUpImages, timeCapsuleImages, appPreferences }, createdUris: [] as string[] };
+  return { backup: { ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences }, createdUris: [] as string[] };
 }
 
 export async function inspectZipBackupFile(uri: string) {

@@ -1,9 +1,11 @@
+import { SectionTitle, settingsLayout } from '@/components/ui/settings';
+import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import { Image } from 'expo-image';
-import { router, useFocusEffect } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { showAppDialog } from '@/components/app-dialog-host';
@@ -156,13 +158,9 @@ export default function AboutScreen() {
     setErrorLog([]);
   }
 
-  return <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <View style={[styles.header, { borderBottomColor: readingTheme.border }]}>
-      <Pressable hitSlop={12} onPress={() => router.back()}><Text style={styles.back}>‹ 返回</Text></Pressable>
-      <Text style={[styles.title, { color: readingTheme.text }]}>关于拾时</Text>
-      <View style={styles.headerSpace} />
-    </View>
-    <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+  return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
+    <PageHeader title="关于拾时" />
+    <ScrollView contentContainerStyle={settingsLayout.content} showsVerticalScrollIndicator={false}>
       <View style={[styles.hero, { backgroundColor: readingTheme.surface }]}>
         <Image source={require('../../assets/images/shishi-icon-v3.png')} contentFit="cover" style={styles.appIcon} />
         <View style={styles.heroCopy}>
@@ -174,7 +172,7 @@ export default function AboutScreen() {
         </View>
       </View>
 
-      <Text style={[styles.sectionTitle, { color: readingTheme.secondary }]}>运行状态</Text>
+      <SectionTitle>运行状态</SectionTitle>
       <View style={[styles.card, { backgroundColor: readingTheme.surface }]}>
         <InfoRow label="数据库状态" value={diagnostics.databaseStatus} />
         <InfoRow label="数据库版本" value={String(diagnostics.databaseVersion)} />
@@ -182,7 +180,7 @@ export default function AboutScreen() {
         <InfoRow label="应用包名" value={packageName} />
       </View>
 
-      <Text style={[styles.sectionTitle, { color: readingTheme.secondary }]}>数据概览</Text>
+      <SectionTitle>数据概览</SectionTitle>
       <View style={[styles.card, { backgroundColor: readingTheme.surface }]}>
         <InfoRow label="记录" value={`${diagnostics.stats.entries} 条`} />
         <InfoRow label="后续" value={`${diagnostics.stats.followUps} 条`} />
@@ -190,7 +188,7 @@ export default function AboutScreen() {
         <InfoRow label="回收站" value={`${diagnostics.stats.deleted} 条`} />
       </View>
 
-      <Text style={[styles.sectionTitle, { color: readingTheme.secondary }]}>定位诊断</Text>
+      <SectionTitle>定位诊断</SectionTitle>
       <View style={[styles.card, { backgroundColor: readingTheme.surface }]}>
         <InfoRow label="位置权限" value={permissionLabel(locationDiagnostics?.permission)} />
         <InfoRow label="系统定位" value={locationDiagnostics?.servicesEnabled == null ? '未知' : locationDiagnostics.servicesEnabled ? '可用' : '不可用'} />
@@ -201,17 +199,17 @@ export default function AboutScreen() {
       </View>
       <Text style={[styles.mapDiagnosticHint, { color: readingTheme.secondary }]}>{mapAdvice}</Text>
       <Pressable onPress={() => void copyPackageName()} style={[styles.inlineButton, { borderColor: readingTheme.border }]}>
-        <Text style={styles.inlineButtonText}>{packageCopied ? '包名已复制' : '复制应用包名'}</Text>
+        <Text style={[styles.inlineButtonText, { color: readingTheme.accent }]}>{packageCopied ? '包名已复制' : '复制应用包名'}</Text>
       </Pressable>
 
-      <Text style={[styles.sectionTitle, { color: readingTheme.secondary }]}>启动性能</Text>
+      <SectionTitle>启动性能</SectionTitle>
       <View style={[styles.card, { backgroundColor: readingTheme.surface }]}>
         <InfoRow label="数据库初始化" value={startupMetrics.database == null ? '尚未完成' : `${startupMetrics.database} 毫秒`} />
         <InfoRow label="偏好设置读取" value={startupMetrics.preferences == null ? '尚未完成' : `${startupMetrics.preferences} 毫秒`} />
         <InfoRow label="首页首批记录" value={startupMetrics.home == null ? '尚未完成' : `${startupMetrics.home} 毫秒`} />
       </View>
 
-      <Text style={[styles.sectionTitle, { color: readingTheme.secondary }]}>最近错误</Text>
+      <SectionTitle>最近错误</SectionTitle>
       <View style={[styles.card, { backgroundColor: readingTheme.surface }]}>
         {errorLog.length ? errorLog.slice(-5).reverse().map((item, index) =>
           <View key={item.id} style={[styles.errorLogRow, index < Math.min(errorLog.length, 5) - 1 && { borderBottomColor: readingTheme.border, borderBottomWidth: StyleSheet.hairlineWidth }]}>
@@ -226,7 +224,7 @@ export default function AboutScreen() {
         <Text style={styles.copyText}>{copied ? '已复制' : '复制诊断信息'}</Text>
       </Pressable>
       <Pressable onPress={() => void exportDiagnostics()} style={({ pressed }) => [styles.exportButton, { borderColor: readingTheme.border }, pressed && styles.pressed]}>
-        <Text style={styles.exportText}>{exported ? '已打开分享' : '导出脱敏诊断 TXT'}</Text>
+        <Text style={[styles.exportText, { color: readingTheme.accent }]}>{exported ? '已打开分享' : '导出脱敏诊断 TXT'}</Text>
       </Pressable>
       <Text style={[styles.hint, { color: readingTheme.secondary }]}>诊断仅包含运行状态和最近 30 条脱敏错误，不包含日记正文、地址、坐标、头像或 API Key。</Text>
     </ScrollView>
@@ -243,9 +241,6 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  header: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth },
-  back: { color: colors.primary, fontSize: 13 }, title: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, headerSpace: { width: 42 },
-  scroll: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl },
   hero: { flexDirection: 'row', alignItems: 'center', marginTop: spacing.lg, padding: spacing.lg, borderRadius: radii.lg },
   appIcon: { width: 56, height: 56, borderRadius: 14 },
   heroCopy: { flex: 1, marginLeft: spacing.md },
@@ -253,7 +248,6 @@ const styles = StyleSheet.create({
   appName: { fontFamily: fonts.serif, fontSize: 23, fontWeight: '600' },
   version: { fontSize: 11 },
   tagline: { marginTop: spacing.xs, fontSize: 13 },
-  sectionTitle: { marginTop: spacing.lg, marginBottom: 6, fontSize: 12, letterSpacing: 1 },
   card: { overflow: 'hidden', paddingHorizontal: spacing.md, borderRadius: radii.md },
   infoRow: { minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md, paddingVertical: spacing.xs, borderBottomWidth: StyleSheet.hairlineWidth },
   infoLabel: { flexShrink: 0, fontSize: 12 }, infoValue: { flex: 1, fontSize: 12, lineHeight: 18, fontWeight: '600', textAlign: 'right' },

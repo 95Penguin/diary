@@ -1,4 +1,5 @@
 import type { JournalBackup } from '@/domain/journal';
+import { draftMediaPaths } from './backup-drafts.ts';
 import { strFromU8, unzipSync } from 'fflate';
 
 type ArchiveFiles = Record<string, Uint8Array | undefined>;
@@ -16,6 +17,9 @@ export function validateArchiveMediaReferences(backup: JournalBackup, files: Arc
   backup.images.forEach((item) => assertItemFiles(item, files));
   (backup.followUpImages ?? []).forEach((item) => assertItemFiles(item, files));
   (backup.timeCapsuleImages ?? []).forEach((item) => assertItemFiles(item, files));
+  for (const path of draftMediaPaths(backup)) {
+    if (!files[path]?.byteLength) throw new Error('missing-backup-media');
+  }
   const avatarPath = backup.appPreferences?.avatarLocalUri;
   if (avatarPath && (!files[avatarPath] || files[avatarPath].byteLength === 0)) {
     throw new Error('missing-backup-media');
