@@ -6,7 +6,7 @@ export function formatTime(iso: string) {
 }
 
 export function formatListDateTime(iso: string) {
-  return toLocalDateTimeInput(iso).replace(/-/g, '.');
+  return toLocalDateTimeInput(iso).replace(/-/g, '/');
 }
 
 export function formatFullDate(iso: string, weekday: 'short' | 'long' = 'short') {

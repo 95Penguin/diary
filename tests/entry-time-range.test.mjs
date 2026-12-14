@@ -46,10 +46,10 @@ test('calendar backfill and day labels handle midnight across years', () => {
 test('list timestamps always show the local year and padded date and time, including today', () => {
   const today = new Date();
   today.setHours(9, 5, 0, 0);
-  assert.equal(formatListDateTime(today.toISOString()), dateKey(today.toISOString()).replace(/-/g, '.') + ' 09:05');
-  assert.equal(formatListDateTime(new Date(2024, 1, 29, 0, 3).toISOString()), '2024.02.29 00:03');
-  assert.equal(formatListDateTime(new Date(2026, 7, 26, 20, 23).toISOString()), '2026.08.26 20:23');
-  assert.equal(formatListDateTime(new Date(2027, 0, 1, 0, 0).toISOString()), '2027.01.01 00:00');
+  assert.equal(formatListDateTime(today.toISOString()), dateKey(today.toISOString()).replace(/-/g, '/') + ' 09:05');
+  assert.equal(formatListDateTime(new Date(2024, 1, 29, 0, 3).toISOString()), '2024/02/29 00:03');
+  assert.equal(formatListDateTime(new Date(2026, 7, 26, 20, 23).toISOString()), '2026/08/26 20:23');
+  assert.equal(formatListDateTime(new Date(2027, 0, 1, 0, 0).toISOString()), '2027/01/01 00:00');
   assert.match(formatFullDate(new Date(2026, 7, 26, 20, 23).toISOString(), 'long'), /星期三/);
   assert.match(formatShortDateTime(today.toISOString()), /^今天 /);
 });

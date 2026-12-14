@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="232" viewBox="0 0 960 232" role="img" aria-labelledby="title desc">
+  <title id="title">拾时 · ShiShi</title>
+  <desc id="desc">绿色叶片与 ShiShi 字标，下方写着「把日子慢慢收好」。</desc>
+  <defs>
+    <linearGradient id="paper" x2="1" y2=".2">
+      <stop stop-color="#edf6f3"/>
+      <stop offset=".5" stop-color="#fffdf7"/>
+      <stop offset="1" stop-color="#eff6f5"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1="0" y1="1" x2=".9" y2="0">
+      <stop stop-color="#245448"/>
+      <stop offset="1" stop-color="#6eaa90"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="232" rx="22" fill="url(#paper)"/>
+  <g transform="translate(268 43) scale(1.12)">
+    <path fill="url(#leaf)" d="M33 95C13 24 75 46 105 15Q107 14 108 18C115 79 86 101 47 99Q41 99 35 114Q29 116 30 110C42 81 81 62 91 40C75 59 47 67 33 95Z"/>
+    <path d="M67 111Q83 110 95 100" fill="none" stroke="#8db2a0" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+  <g font-family="Helvetica Neue, Arial, sans-serif">
+    <text x="418" y="130" font-size="86" font-weight="700" letter-spacing="-3" fill="#233e39">Shi<tspan fill="#4d8873">Shi</tspan></text>
+    <text x="425" y="170" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" letter-spacing="6" fill="#53736a">把日子慢慢收好。</text>
+  </g>
+</svg>
