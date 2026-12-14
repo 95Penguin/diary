@@ -17,16 +17,19 @@ export function MediaThumbnail({ media, style, allowRuntimeVideoPoster = false }
 
 export function MediaViewer({ media, onPress }: { media: JournalMedia; onPress?: () => void }) {
   if (isVideo(media)) return <VideoPlayer uri={media.uri} />;
-  if ((media.width ?? 0) > 0 && (media.height ?? 0) > 0) return <AdaptiveImageViewer media={media} onPress={onPress} />;
-  return <ZoomableImage key={media.uri} uri={media.uri} onPress={onPress} />;
+  return <AdaptiveImageViewer key={media.uri} media={media} onPress={onPress} />;
 }
 
 function AdaptiveImageViewer({ media, onPress }: { media: JournalMedia; onPress?: () => void }) {
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
-  const imageRatio = (media.height ?? 0) / (media.width ?? 1);
+  const [failed, setFailed] = useState(false);
+  if (failed) return <Pressable accessibilityRole="button" onPress={() => setFailed(false)} style={styles.retry}>
+    <Text style={styles.retryText}>图片加载失败，点击重试</Text>
+  </Pressable>;
+  const imageRatio = media.width && media.height ? media.height / media.width : 0;
   const viewportRatio = viewportHeight / viewportWidth;
   const isLongImage = imageRatio > viewportRatio * 1.05;
-  if (!isLongImage) return <ZoomableImage key={media.uri} uri={media.uri} onPress={onPress} />;
+  if (!isLongImage) return <ZoomableImage uri={media.uri} onPress={onPress} onError={() => setFailed(true)} />;
   const displayedHeight = Math.max(viewportHeight, Math.round(viewportWidth * imageRatio));
   return <ScrollView
     bounces
@@ -36,7 +39,7 @@ function AdaptiveImageViewer({ media, onPress }: { media: JournalMedia; onPress?
     style={styles.full}
   >
     <Pressable accessibilityRole="imagebutton" onPress={onPress}>
-      <Image source={media.uri} cachePolicy="memory-disk" contentFit="contain" style={{ width: viewportWidth, height: displayedHeight }} />
+      <Image source={media.uri} onError={() => setFailed(true)} cachePolicy="memory-disk" contentFit="contain" style={{ width: viewportWidth, height: displayedHeight }} />
     </Pressable>
   </ScrollView>;
 }
@@ -99,6 +102,8 @@ function formatDuration(milliseconds: number) {
 }
 
 const styles = StyleSheet.create({
+  retry: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  retryText: { color: '#fff', fontSize: 14, padding: 16 },
   full: { width: '100%', height: '100%' },
   longImageContent: { alignItems: 'center', justifyContent: 'flex-start' },
   mediaThumb: { overflow: 'hidden' },

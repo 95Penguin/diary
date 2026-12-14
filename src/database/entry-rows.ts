@@ -125,3 +125,5 @@ async function attachTimelineSummariesBatch(db: SQLiteDatabase, rows: EntryRow[]
     };
   });
 }
+
+export type EntryVersionRow = { id: string; entry_id: string; content: string; occurred_at: string; mood: string | null; weather: string | null; location_name: string | null; latitude: number | null; longitude: number | null; tags_json: string; created_at: string };

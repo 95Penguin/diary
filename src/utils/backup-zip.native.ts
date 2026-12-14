@@ -4,7 +4,7 @@ import { EncryptionMethods, listContents, NO_COMPRESSION, unzip, unzipWithPasswo
 
 import type { JournalBackup } from '@/domain/journal';
 import { draftMediaCount, draftMediaPaths, mapDraftMedia } from './backup-drafts';
-import { readBackupArchive } from '@/utils/backup-archive-validation';
+import { readBackupArchive, checkManifestSize, checkBackupSpace } from '@/utils/backup-archive-validation';
 import { expiredSnapshots, snapshotKind } from './snapshot-retention';
 import { parseJournalBackup } from '@/utils/backup-import';
 import { deleteJournalImage, persistJournalImage, persistJournalImageBytes } from '@/utils/image-storage';
@@ -96,8 +96,22 @@ export async function createZipBackup(backup: JournalBackup, onProgress?: ZipBac
     };
   }
   const manifest: JournalBackup = { ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences };
-  files['backup.json'] = [strToU8(JSON.stringify(manifest)), { level: 6 }];
+  const bytes = strToU8(JSON.stringify(manifest));
+  checkManifestSize(bytes.length);
+  files['backup.json'] = [bytes, { level: 6 }];
   return { bytes: zipSync(files), missingMedia };
+}
+
+function checkDeviceSpace(bytes: number) {
+  let available: number;
+  try { available = Paths.availableDiskSpace; } catch { return; }
+  checkBackupSpace(available, bytes);
+}
+
+function throwIfDiskFull(error: unknown) {
+  if (!(error instanceof Error)) return;
+  if (error.message.startsWith('backup-space-insufficient:')) throw error;
+  if (/ENOSPC|no space left|disk full/i.test(error.message)) throw new Error('backup-disk-full');
 }
 
 export async function createZipBackupFile(backup: JournalBackup, onProgress?: ZipBackupProgress, password?: string) {
@@ -109,6 +123,7 @@ export async function createZipBackupFile(backup: JournalBackup, onProgress?: Zi
   const total = draftMediaCount(backup) + backup.images.length + (backup.followUpImages?.length ?? 0) + (backup.timeCapsuleImages?.length ?? 0) + (hasAvatar ? 1 : 0);
   let completed = 0;
   let missingMedia = 0;
+  let stagedBytes = 0;
   async function archiveItem<T extends BackupMedia>(item: T, group: string): Promise<T> {
     const clean = withoutEmbeddedData(item);
     if (!safeArchivePath(item.id) || item.id.includes('/')) throw new Error('invalid-media-id');
@@ -123,11 +138,15 @@ export async function createZipBackupFile(backup: JournalBackup, onProgress?: Zi
         if (!source.exists || !source.size) return false;
         const target = new File(directory, path);
         target.parentDirectory.create({ idempotent: true, intermediates: true });
+        checkDeviceSpace(source.size);
         await source.copy(target);
-        if (target.exists && target.size === source.size) return true;
+        if (target.exists && target.size === source.size) {
+          stagedBytes += target.size;
+          return true;
+        }
         if (target.exists) target.delete();
         return false;
-      } catch { return false; }
+      } catch (error) { throwIfDiskFull(error); return false; }
     };
     const hasPrimary = await copy(item.localUri, primaryPath);
     const hasPaired = await copy(item.pairedVideoLocalUri, pairedPath);
@@ -156,10 +175,12 @@ export async function createZipBackupFile(backup: JournalBackup, onProgress?: Zi
       try {
         if (source.exists && source.size) {
           target.parentDirectory.create({ idempotent: true, intermediates: true });
+          checkDeviceSpace(source.size);
           await source.copy(target);
           copied = target.exists && target.size === source.size;
         }
-      } catch { /* A missing avatar should not prevent the journal backup. */ }
+      } catch (error) { throwIfDiskFull(error); }
+      if (copied) stagedBytes += target.size;
       if (!copied) missingMedia += 1;
       completed += 1;
       onProgress?.(completed, total);
@@ -168,6 +189,8 @@ export async function createZipBackupFile(backup: JournalBackup, onProgress?: Zi
     const manifest = new File(directory, 'backup.json');
     manifest.create({ intermediates: true });
     manifest.write(JSON.stringify({ ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences }));
+    checkManifestSize(manifest.size);
+    checkDeviceSpace(stagedBytes + manifest.size);
     if (destination.exists) destination.delete();
     if (password) {
       await zipWithPassword(zipPath(directory.uri), zipPath(destination.uri), password, EncryptionMethods.AES_256, NO_COMPRESSION);
@@ -178,6 +201,7 @@ export async function createZipBackupFile(backup: JournalBackup, onProgress?: Zi
     return { uri: destination.uri, size: destination.size, missingMedia };
   } catch (error) {
     if (destination.exists) destination.delete();
+    throwIfDiskFull(error);
     throw error;
   } finally {
     if (directory.exists) directory.delete();
@@ -221,7 +245,8 @@ function validateDirectory(entries: ZipEntry[], password?: string) {
   const archivePaths = new Set<string>();
   const files = new Map<string, number>();
   const manifest = entries.find((entry) => entry.path === 'backup.json' && !entry.isDirectory);
-  if (!manifest?.size || manifest.size > 32 * 1024 * 1024) throw new Error('invalid-backup');
+  if (!manifest) throw new Error('invalid-backup');
+  checkManifestSize(manifest.size);
   let expandedSize = 0;
   let compressedSize = 0;
   for (const entry of entries) {
@@ -243,7 +268,7 @@ function validateDirectory(entries: ZipEntry[], password?: string) {
 async function extract(uri: string, directory: Directory, password?: string, entries?: string[]) {
   if (password) {
     try { await unzipWithPassword(zipPath(uri), zipPath(directory.uri), password, entries); }
-    catch { throw new Error('backup-password-or-damage'); }
+    catch (error) { throwIfDiskFull(error); throw new Error('backup-password-or-damage'); }
   } else {
     await unzip(zipPath(uri), zipPath(directory.uri), { entries });
   }
@@ -254,6 +279,7 @@ async function readManifestFromArchive(uri: string, password?: string, deep = fa
   const directory = temporaryRestoreDirectory();
   directory.create({ idempotent: true, intermediates: true });
   try {
+    checkDeviceSpace(files.get('backup.json')!);
     await extract(uri, directory, password, ['backup.json']);
     const manifest = new File(directory, 'backup.json');
     if (!manifest.exists || manifest.size !== files.get('backup.json')) throw new Error('invalid-backup');
@@ -268,6 +294,7 @@ async function readManifestFromArchive(uri: string, password?: string, deep = fa
     // Manual checks read the contents too. A valid central directory alone does
     // not tell us if a photo or video can actually be extracted.
     if (deep && paths.length) {
+      checkDeviceSpace(paths.reduce((sum, path) => sum + files.get(path)!, 0));
       await extract(uri, directory, password, paths);
       for (const path of paths) {
         const media = new File(directory, path);
@@ -292,6 +319,7 @@ export async function storeRecoverySnapshotFile(sourceUri: string, maxSnapshots 
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
   const destination = new File(directory, `拾时恢复前快照-${stamp}-${Math.random().toString(36).slice(2, 6)}.zip`);
   try {
+    checkDeviceSpace(source.size);
     await source.copy(destination);
     if (!destination.exists || destination.size !== source.size) throw new Error('recovery-snapshot-verification-failed');
     await inspectZipBackupFile(destination.uri, password);
@@ -307,6 +335,7 @@ export async function storeRecoverySnapshotFile(sourceUri: string, maxSnapshots 
     return { uri: destination.uri, size: destination.size, retained };
   } catch (error) {
     if (destination.exists) destination.delete();
+    throwIfDiskFull(error);
     throw error;
   }
 }
@@ -321,7 +350,11 @@ export async function materializeZipBackupFile(uri: string, onProgress?: ZipBack
   let completed = 0;
   try {
     const paths = referencedArchivePaths(backup);
-    if (paths.length) await extract(uri, directory, password, paths);
+    if (paths.length) {
+      // Extracted files coexist with their permanent copies until commit.
+      checkDeviceSpace(2 * paths.reduce((sum, path) => sum + files.get(path)!, 0));
+      await extract(uri, directory, password, paths);
+    }
     async function persistExtracted(path: string) {
       const source = new File(directory, path);
       const size = files.get(path);

@@ -1,15 +1,17 @@
 import { PageHeader } from '@/components/ui/page-header';
-import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, InteractionManager, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSQLiteContext } from 'expo-sqlite';
 import { AppDialog } from '@/components/app-dialog';
 import { CompactPillButton, PrimaryButton, buttonMetrics } from '@/components/ui/buttons';
-import { batchAddEntryTag, batchDeleteEntries, batchRemoveEntryTag, batchSetEntryFavorite, batchSetEntryLocation, listEntryManagementSummaries, type EntryManagementSummary } from '@/database/journal-repository';
+import { batchAddEntryTag, batchDeleteEntries, batchRemoveEntryTag, batchSetEntryFavorite, batchSetEntryLocation, listManagementPage, listManagementIds, type EntryPageCursor } from '@/database/journal-repository';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { formatShortDateTime } from '@/utils/date';
+import { usePagedList } from '@/hooks/use-paged-list';
+import { LoadError } from '@/components/empty-state';
 import { recordAppError } from '@/utils/app-error-log';
 
 type Editor = 'addTag' | 'removeTag' | 'location' | null;
@@ -17,55 +19,68 @@ type Editor = 'addTag' | 'removeTag' | 'location' | null;
 export default function BatchManageScreen() {
   const db = useSQLiteContext();
   const { preferences, readingTheme } = useAppPreferences();
-  const [entries, setEntries] = useState<EntryManagementSummary[] | null>(null);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editor, setEditor] = useState<Editor>(null);
   const [value, setValue] = useState('');
+  const busy = useRef(false);
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState<{ title: string; message: string } | null>(null);
   const [deleteConfirmationVisible, setDeleteConfirmationVisible] = useState(false);
   const [coordinateChoiceVisible, setCoordinateChoiceVisible] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
-  const filtered = useMemo(() => {
-    const keyword = query.trim().toLocaleLowerCase();
-    if (!keyword) return entries ?? [];
-    return (entries ?? []).filter((entry) => [entry.content, entry.locationName, ...entry.tags].filter(Boolean).some((item) => item!.toLocaleLowerCase().includes(keyword)));
-  }, [entries, query]);
-
-  async function reload() { setEntries(await listEntryManagementSummaries(db)); setSelected(new Set()); }
+  const [selectedAll, setSelectedAll] = useState(false);
+  const read = useCallback((cursor: EntryPageCursor | null) => listManagementPage(db, query, cursor), [db, query]);
+  const { items: entries, more, reload, error } = usePagedList(read, query ? 180 : 0);
+  function clearSelection() {
+    setSelected(new Set());
+    setSelectedAll(false);
+  }
+  async function selectAll() {
+    if (busy.current) return;
+    if (selectedAll) { clearSelection(); return; }
+    busy.current = true;
+    setWorking(true);
+    try {
+      const matching = await listManagementIds(db, query);
+      setSelected(new Set(matching));
+      setSelectedAll(matching.length > 0);
+    } catch {
+      setNotice({ title: '全选失败', message: '请稍后重试。' });
+    } finally { busy.current = false; setWorking(false); }
+  }
   function closeEditor() { setEditor(null); setCoordinateChoiceVisible(false); setValue(''); }
   function openEditor(next: Exclude<Editor, null>) { setNotice(null); setCoordinateChoiceVisible(false); setValue(''); setEditor(next); }
-  useEffect(() => {
-    let active = true;
-    const task = InteractionManager.runAfterInteractions(() => {
-      void listEntryManagementSummaries(db).then((items) => { if (active) setEntries(items); }).catch((error) => { void recordAppError('batch-manage.load', error); if (active) { setEntries([]); setNotice({ title: '读取失败', message: '记录仍保存在本机，请返回后重新尝试。' }); } });
+  function toggle(id: string) {
+    if (working) return;
+    setSelectedAll(false);
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
-    return () => { active = false; task.cancel(); };
-  }, [db, reloadKey]);
-  function toggle(id: string) { if (working) return; setSelected((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; }); }
-  const ids = [...selected];
+  }
+  const ids = useMemo(() => [...selected], [selected]);
 
   async function apply(action: () => Promise<void>, success: string) {
-    if (!ids.length) return;
+    if (!ids.length || busy.current) return;
+    busy.current = true;
     setWorking(true);
     try { await action(); }
     catch (error) {
       void recordAppError('batch-manage.write', error);
       closeEditor();
       setNotice({ title: '操作失败', message: '记录暂时无法批量修改，请稍后重试。' });
+      busy.current = false;
       setWorking(false);
       return;
     }
     closeEditor();
-    try {
-      await reload();
-      setNotice({ title: '已完成', message: success });
-    } catch (error) {
-      void recordAppError('batch-manage.refresh', error);
-      setSelected(new Set());
-      setNotice({ title: '修改已保存', message: '列表暂时没有刷新，请重新读取后查看最新结果。' });
-    } finally { setWorking(false); }
+    clearSelection();
+    await reload();
+    setNotice({ title: '已完成', message: success });
+    busy.current = false;
+    setWorking(false);
   }
 
   function confirmDelete() {
@@ -87,20 +102,19 @@ export default function BatchManageScreen() {
     return applyLocation(preferences.locationPrivacyMode);
   }
 
-  const allSelected = filtered.length > 0 && selected.size === filtered.length;
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
     <PageHeader title="批量管理" action={{
-      label: allSelected ? '取消全选' : '全选',
-      accessibilityLabel: allSelected ? '取消全选' : '全选 ' + filtered.length + ' 条记录',
-      disabled: working || !filtered.length,
-      onPress: () => setSelected(allSelected ? new Set() : new Set(filtered.map((entry) => entry.id))),
+      label: selectedAll ? '取消全选' : '全选',
+      accessibilityLabel: selectedAll ? '取消全选' : '全选全部匹配记录',
+      disabled: working || !entries?.length || error,
+      onPress: () => void selectAll(),
     }} />
-    <View style={styles.searchWrap}><TextInput accessibilityLabel="筛选需要批量管理的记录" value={query} onChangeText={(next) => { setQuery(next); setSelected(new Set()); }} placeholder="搜索正文、标签或地点" placeholderTextColor={readingTheme.secondary} style={[styles.search, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /></View>
+    <View style={styles.searchWrap}><TextInput accessibilityLabel="筛选需要批量管理的记录" editable={!working} value={query} onChangeText={(next) => { setQuery(next); clearSelection(); }} placeholder="搜索正文、标签或地点" placeholderTextColor={readingTheme.secondary} style={[styles.search, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /></View>
     <View style={[styles.actionBar, { backgroundColor: readingTheme.background, borderBottomColor: readingTheme.border }]}><Text style={[styles.selectedCount, { color: readingTheme.secondary }]}>已选 {selected.size} 条</Text><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.actions}>
       <Action label="+ 标签" backgroundColor={readingTheme.surface} disabled={!ids.length || working} onPress={() => openEditor('addTag')} /><Action label="− 标签" backgroundColor={readingTheme.surface} disabled={!ids.length || working} onPress={() => openEditor('removeTag')} /><Action label="改地点" backgroundColor={readingTheme.surface} disabled={!ids.length || working} onPress={() => openEditor('location')} /><Action label="收藏" backgroundColor={readingTheme.surface} disabled={!ids.length || working} onPress={() => void apply(() => batchSetEntryFavorite(db, ids, true), '已加入收藏。')} /><Action label="取消收藏" backgroundColor={readingTheme.surface} disabled={!ids.length || working} onPress={() => void apply(() => batchSetEntryFavorite(db, ids, false), '已取消收藏。')} /><Action label="删除" backgroundColor={readingTheme.surface} danger disabled={!ids.length || working} onPress={confirmDelete} />
     </ScrollView></View>
-    {notice ? <View accessibilityRole="alert" style={[styles.notice, { backgroundColor: readingTheme.surface }]}><View style={styles.noticeCopy}><Text style={[styles.noticeTitle, { color: readingTheme.text }]}>{notice.title}</Text><Text style={[styles.noticeMessage, { color: readingTheme.secondary }]}>{notice.message}</Text></View>{notice.title === '读取失败' || notice.title === '修改已保存' ? <Pressable onPress={() => { setNotice(null); setEntries(null); setReloadKey((current) => current + 1); }} style={styles.noticeAction}><Text style={[styles.noticeActionText, { color: readingTheme.accent }]}>重新读取</Text></Pressable> : <Pressable onPress={() => setNotice(null)} style={styles.noticeAction}><Text style={[styles.noticeActionText, { color: readingTheme.accent }]}>知道了</Text></Pressable>}</View> : null}
-    {!entries ? <ActivityIndicator style={styles.loader} color={readingTheme.accent} /> : <FlatList data={filtered} keyExtractor={(entry) => entry.id} contentContainerStyle={styles.list} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7} renderItem={({ item: entry }) => {
+    {notice ? <View accessibilityRole="alert" style={[styles.notice, { backgroundColor: readingTheme.surface }]}><View style={styles.noticeCopy}><Text style={[styles.noticeTitle, { color: readingTheme.text }]}>{notice.title}</Text><Text style={[styles.noticeMessage, { color: readingTheme.secondary }]}>{notice.message}</Text></View><Pressable onPress={() => setNotice(null)} style={styles.noticeAction}><Text style={[styles.noticeActionText, { color: readingTheme.accent }]}>知道了</Text></Pressable></View> : null}
+    {error ? <LoadError title="记录暂时没有加载出来" onRetry={() => void reload()} /> : !entries ? <ActivityIndicator style={styles.loader} color={readingTheme.accent} /> : <FlatList data={entries} onEndReached={more} extraData={selected} keyExtractor={(entry) => entry.id} contentContainerStyle={styles.list} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7} renderItem={({ item: entry }) => {
       const active = selected.has(entry.id);
       return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: active }} accessibilityLabel={`${active ? '取消选择' : '选择'}记录：${entry.content || formatShortDateTime(entry.occurredAt)}`} onPress={() => toggle(entry.id)} style={[styles.item, { backgroundColor: readingTheme.surface }, active && styles.itemActive]}><View style={[styles.checkbox, { borderColor: readingTheme.secondary }, active && styles.checkboxActive]}>{active ? <Text style={styles.check}>✓</Text> : null}</View><View style={styles.itemBody}><Text numberOfLines={2} style={[styles.itemText, { color: readingTheme.text }]}>{entry.content}</Text><Text numberOfLines={1} style={[styles.meta, { color: readingTheme.secondary }]}>{formatShortDateTime(entry.occurredAt)}{entry.locationName ? ` · ${entry.locationName}` : ''}{entry.tags.length ? ` · #${entry.tags.join(' #')}` : ''}</Text></View></Pressable>;
     }} ListEmptyComponent={<View style={styles.empty}><Text style={[styles.emptyText, { color: readingTheme.secondary }]}>{query.trim() ? '没有匹配的记录' : '还没有可以批量管理的记录'}</Text></View>} />}

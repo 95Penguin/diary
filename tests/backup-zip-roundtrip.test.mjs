@@ -19,7 +19,7 @@ import { createJournalExport, saveDraft, listDrafts, importJournalBackup } from 
 // Use a real AES ZIP implementation in place of the phone bridge. Only synthetic
 // test credentials and files are passed to 7zz. No device or network is needed.
 const has7zip = spawnSync('7zz', ['i'], { stdio: 'ignore' }).status === 0;
-function bridge(root) {
+function bridge(root, availableDiskSpace) {
   class Item {
     constructor(parent, ...parts) {
       const value = parent.uri ?? parent;
@@ -61,7 +61,7 @@ function bridge(root) {
   };
   let copied = 0;
   const modules = {
-    'expo-file-system': { File, Directory, Paths: { cache: root, document: root } },
+    'expo-file-system': { File, Directory, Paths: { cache: root, document: root, availableDiskSpace } },
     fflate, 'react-native-zip-archive': zip, './backup-drafts': drafts, './snapshot-retention': retention,
     '@/utils/backup-archive-validation': validation, '@/utils/backup-import': parser,
     '@/utils/image-storage': {
@@ -142,4 +142,32 @@ test('plain archives and encrypted drafts survive inspection, snapshots and rest
   const list = zip.listContents;
   zip.listContents = (path) => list(path).map((entry) => entry.path.endsWith('.mov') ? { ...entry, isEncrypted: false } : entry);
   await assert.rejects(api.inspectZipBackupFile(archive.uri, password), /invalid-backup/);
+});
+
+test('50k entries and a >32 MiB manifest survive real ZIP export, inspection and restore staging', { skip: !has7zip }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'shishi-large-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  const db = createTestDatabase();
+  t.after(() => db.close());
+  await migrateDatabase(db);
+  await db.runAsync(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<50000)
+    INSERT INTO entries(id, content, occurred_at, created_at, updated_at)
+    SELECT 'item-' || n, ?, '2026-01-01T10:00:00.000Z', '2026-01-01T10:00:00.000Z', '2026-01-01T10:00:00.000Z' FROM seq`, '记'.repeat(200));
+  const { api } = bridge(root);
+  const archive = await api.createZipBackupFile(await createJournalExport(db));
+  assert.ok(archive.size > 32 * 1024 * 1024);
+  assert.equal((await api.inspectZipBackupFile(archive.uri)).entries.length, 50000);
+  await assert.rejects(bridge(root, 16).api.inspectZipBackupFile(archive.uri), /space-insufficient/);
+  const result = await api.materializeZipBackupFile(archive.uri);
+  assert.equal(result.backup.entries.length, 50000);
+  assert.equal(result.backup.entries.at(-1).content, '记'.repeat(200));
+  const restored = createTestDatabase();
+  t.after(() => restored.close());
+  await migrateDatabase(restored);
+  const merged = await importJournalBackup(restored, result.backup);
+  assert.equal(merged.createdEntries, 50000);
+  const counts = await restored.getFirstAsync('SELECT COUNT(*) AS n FROM entries WHERE content = ?', '记'.repeat(200));
+  assert.equal(counts.n, 50000);
+  const again = await importJournalBackup(restored, result.backup);
+  assert.equal(again.createdEntries + again.updatedEntries, 0);
 });

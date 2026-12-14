@@ -1,17 +1,17 @@
 import { LoadError, PageLoading } from '@/components/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, FlatList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect } from 'expo-router';
+import { usePagedList } from '@/hooks/use-paged-list';
 import { useSQLiteContext } from 'expo-sqlite';
 
-import { cleanupExpiredTrash, listDeletedEntrySummaries, permanentlyDeleteEntry, restoreEntry, type DeletedEntrySummary } from '@/database/journal-repository';
+import { cleanupExpiredTrash, listTrashPage, type TrashCursor, permanentlyDeleteEntry, restoreEntry, type DeletedEntrySummary } from '@/database/journal-repository';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { EntryTimestamp } from '@/components/entry-timestamp';
 import { deleteJournalImage } from '@/utils/image-storage';
 import { useAppPreferences } from '@/preferences/app-preferences';
-import { cleanupExpiredTimeCapsules, listDeletedTimeCapsules, permanentlyDeleteTimeCapsule, restoreTimeCapsule, type DeletedTimeCapsule } from '@/database/time-capsule-repository';
+import { cleanupExpiredTimeCapsules, permanentlyDeleteTimeCapsule, restoreTimeCapsule } from '@/database/time-capsule-repository';
 import { AppDialog } from '@/components/app-dialog';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -19,28 +19,20 @@ const DAY = 24 * 60 * 60 * 1000;
 export default function TrashScreen() {
   const db = useSQLiteContext();
   const { readingBodyStyle, readingFontFamily, readingTheme } = useAppPreferences();
-  const [entries, setEntries] = useState<DeletedEntrySummary[]>([]);
-  const [capsules, setCapsules] = useState<DeletedTimeCapsule[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
   const [workingId, setWorkingId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<DeletedEntrySummary | null>(null);
-  const [pendingCapsuleDelete, setPendingCapsuleDelete] = useState<DeletedTimeCapsule | null>(null);
+  const [pendingCapsuleDelete, setPendingCapsuleDelete] = useState<DeletedEntrySummary | null>(null);
   const [toast, setToast] = useState('');
   const [openedAt] = useState(() => Date.now());
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(false);
-    try {
-      const [nextEntries, nextCapsules] = await Promise.all([listDeletedEntrySummaries(db), listDeletedTimeCapsules(db)]);
-      setEntries(nextEntries); setCapsules(nextCapsules);
-      void Promise.all([cleanupExpiredTrash(db), cleanupExpiredTimeCapsules(db)]).then(([expiredImages, expiredCapsuleMedia]) => [...expiredImages, ...expiredCapsuleMedia].forEach(deleteJournalImage)).catch(() => undefined);
-    } catch { setLoadError(true); }
-    finally { setLoading(false); }
+  const read = useCallback(async (cursor: TrashCursor | null) => {
+    if (!cursor) {
+      (await cleanupExpiredTrash(db)).forEach(deleteJournalImage);
+      (await cleanupExpiredTimeCapsules(db)).forEach(deleteJournalImage);
+    }
+    return listTrashPage(db, cursor);
   }, [db]);
-
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  const { items, error: loadError, reload: load, more } = usePagedList(read);
 
   function notify(message: string) {
     setToast(message);
@@ -49,7 +41,7 @@ export default function TrashScreen() {
 
   async function restore(item: DeletedEntrySummary) {
     if (workingId) return; setWorkingId(item.id);
-    try { await restoreEntry(db, item.id); await load(); notify('已恢复到时间轴'); }
+    try { const restored = await restoreEntry(db, item.id); await load(); notify(restored ? '已恢复到时间轴' : '该项已不在回收站，请刷新查看'); }
     catch { notify('恢复失败，请稍后重试'); }
     finally { setWorkingId(null); }
   }
@@ -61,30 +53,49 @@ export default function TrashScreen() {
     finally { setWorkingId(null); }
   }
 
-  async function restoreCapsule(item: DeletedTimeCapsule) { if (workingId) return; setWorkingId(item.id); try { await restoreTimeCapsule(db, item.id); await load(); notify('时间胶囊已恢复'); } catch { notify('恢复失败，请稍后重试'); } finally { setWorkingId(null); } }
+  async function restoreCapsule(item: DeletedEntrySummary) { if (workingId) return; setWorkingId(item.id); try { const restored = await restoreTimeCapsule(db, item.id); await load(); notify(restored ? '时间胶囊已恢复' : '该项已不在回收站，请刷新查看'); } catch { notify('恢复失败，请稍后重试'); } finally { setWorkingId(null); } }
   async function removeCapsuleForever() { if (!pendingCapsuleDelete || workingId) return; const id = pendingCapsuleDelete.id; setWorkingId(id); try { const uris = await permanentlyDeleteTimeCapsule(db, id); uris.forEach(deleteJournalImage); setPendingCapsuleDelete(null); await load(); notify('时间胶囊已永久删除'); } catch { notify('删除失败，请稍后重试'); } finally { setWorkingId(null); } }
 
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
     <PageHeader title="回收站" />
     {toast ? <View style={styles.toast}><Text style={styles.toastText}>{toast}</Text></View> : null}
-    {loading && !entries.length && !capsules.length ? <PageLoading /> : loadError ? <LoadError title="回收站暂时没有加载出来" onRetry={() => void load()} /> : <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-      <Text style={[styles.note, { color: readingTheme.secondary }]}>记录将在移入回收站 30 天后自动清理</Text>
-      {!loading && !entries.length && !capsules.length ? <View style={styles.empty}><Text style={[styles.emptyTitle, { color: readingTheme.text }]}>回收站是空的</Text><Text style={[styles.emptyText, { color: readingTheme.secondary }]}>删除的记录和时间胶囊会在这里保留 30 天。</Text></View> : null}
-      {capsules.length ? <Text style={[styles.groupTitle, { color: readingTheme.text }]}>时间胶囊</Text> : null}
-      {capsules.map((capsule) => { const days = Math.max(1, Math.ceil((new Date(capsule.deletedAt).getTime() + 30 * DAY - openedAt) / DAY)); return <View key={capsule.id} style={[styles.card, { backgroundColor: readingTheme.surface }]}><Text style={[styles.date, { color: readingTheme.accent }]}>时间胶囊</Text><Text numberOfLines={2} style={[styles.content, { color: readingTheme.text, fontFamily: fonts.serif }]}>{capsule.title}</Text><View style={styles.cardFooter}><Text style={[styles.remaining, { color: readingTheme.secondary }]}>还剩 {days} 天</Text><View style={styles.actions}><Pressable onPress={() => setPendingCapsuleDelete(capsule)}><Text style={[styles.delete, { color: readingTheme.danger }]}>永久删除</Text></Pressable><Pressable onPress={() => void restoreCapsule(capsule)} style={styles.restoreButton}><Text style={styles.restoreText}>恢复</Text></Pressable></View></View></View>; })}
-      {entries.length ? <Text style={[styles.groupTitle, { color: readingTheme.text }]}>普通记录</Text> : null}
-      {entries.map((entry) => {
-        const days = Math.max(1, Math.ceil((new Date(entry.deletedAt).getTime() + 30 * DAY - openedAt) / DAY));
-        return <View key={entry.id} style={[styles.card, { backgroundColor: readingTheme.surface }]}>
-          <EntryTimestamp iso={entry.occurredAt} style={[styles.date, { color: readingTheme.accent }]} />
-          <Text numberOfLines={3} style={[styles.content, { color: readingBodyStyle.color, fontFamily: readingFontFamily, lineHeight: 22 * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing }]}>{entry.content}</Text>
-          <View style={styles.cardFooter}>
-            <Text style={[styles.remaining, { color: readingTheme.secondary }]}>还剩 {days} 天</Text>
-            <View style={styles.actions}><Pressable accessibilityLabel="永久删除这条记录" hitSlop={8} onPress={() => setPendingDelete(entry)}><Text style={[styles.delete, { color: readingTheme.danger }]}>永久删除</Text></Pressable><Pressable accessibilityLabel="恢复这条记录" onPress={() => void restore(entry)} style={styles.restoreButton}><Text style={styles.restoreText}>恢复</Text></Pressable></View>
-          </View>
-        </View>;
-      })}
-    </ScrollView>}
+    {loadError ? <LoadError title="回收站暂时没有加载出来" onRetry={() => void load()} /> : !items ? <PageLoading /> :
+      <FlatList data={items} keyExtractor={(item) => item.kind + ':' + item.id} onEndReached={more}
+        windowSize={7} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}
+        ListHeaderComponent={<Text style={[styles.note, { color: readingTheme.secondary }]}>记录将在移入回收站 30 天后自动清理</Text>}
+        ListEmptyComponent={<View style={styles.empty}>
+          <Text style={[styles.emptyTitle, { color: readingTheme.text }]}>回收站是空的</Text>
+          <Text style={[styles.emptyText, { color: readingTheme.secondary }]}>删除的记录和时间胶囊会在这里保留 30 天。</Text>
+        </View>}
+        renderItem={({ item, index }) => {
+          const capsule = item.kind === 0;
+          const days = Math.max(1, Math.ceil((new Date(item.deletedAt).getTime() + 30 * DAY - openedAt) / DAY));
+          return <>
+            {items[index - 1]?.kind !== item.kind && <Text style={[styles.groupTitle, { color: readingTheme.text }]}>
+              {capsule ? '时间胶囊' : '普通记录'}
+            </Text>}
+            <View style={[styles.card, { backgroundColor: readingTheme.surface }]}>
+              {capsule ? <Text style={[styles.date, { color: readingTheme.accent }]}>时间胶囊</Text>
+                : <EntryTimestamp iso={item.occurredAt} style={[styles.date, { color: readingTheme.accent }]} />}
+              <Text numberOfLines={capsule ? 2 : 3} style={[styles.content, {
+                color: capsule ? readingTheme.text : readingBodyStyle.color, fontFamily: capsule ? fonts.serif : readingFontFamily,
+                lineHeight: 22 * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing,
+              }]}>{item.content}</Text>
+              <View style={styles.cardFooter}>
+                <Text style={[styles.remaining, { color: readingTheme.secondary }]}>还剩 {days} 天</Text>
+                <View style={styles.actions}>
+                  <Pressable disabled={!!workingId} hitSlop={8} onPress={() => capsule ? setPendingCapsuleDelete(item) : setPendingDelete(item)}>
+                    <Text style={[styles.delete, { color: readingTheme.danger }]}>永久删除</Text>
+                  </Pressable>
+                  <Pressable disabled={!!workingId} onPress={() => void (capsule ? restoreCapsule(item) : restore(item))} style={styles.restoreButton}>
+                    <Text style={styles.restoreText}>恢复</Text>
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+          </>;
+        }}
+      />}
     <AppDialog visible={Boolean(pendingDelete)} title="永久删除这条记录？" message="删除后无法恢复。" onClose={() => setPendingDelete(null)} actions={[{ label: '取消', onPress: () => setPendingDelete(null) }, { label: '永久删除', tone: 'danger', onPress: removeForever }]} />
     <AppDialog visible={Boolean(pendingCapsuleDelete)} title="永久删除这枚时间胶囊？" message="原文、媒体和所有回应都将无法恢复。" onClose={() => setPendingCapsuleDelete(null)} actions={[{ label: '取消', onPress: () => setPendingCapsuleDelete(null) }, { label: '永久删除', tone: 'danger', onPress: removeCapsuleForever }]} />
   </SafeAreaView>;

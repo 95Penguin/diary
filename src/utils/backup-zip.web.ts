@@ -2,7 +2,7 @@ import { strToU8, zipSync, type Zippable } from 'fflate';
 
 import type { JournalBackup } from '@/domain/journal';
 import { draftMediaCount, mapDraftMedia } from './backup-drafts';
-import { readBackupArchive } from '@/utils/backup-archive-validation';
+import { checkManifestSize, readBackupArchive } from '@/utils/backup-archive-validation';
 import { parseJournalBackup } from '@/utils/backup-import';
 import { persistJournalImageBytes } from '@/utils/image-storage';
 
@@ -60,7 +60,9 @@ export async function createZipBackup(backup: JournalBackup, onProgress?: ZipBac
     completed += 1; onProgress?.(completed, total);
     appPreferences = { ...appPreferences, avatarLocalUri: avatar ? avatarPath : null, avatarDataBase64: undefined, avatarMimeType: undefined };
   }
-  files['backup.json'] = [strToU8(JSON.stringify({ ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences })), { level: 6 }];
+  const manifest = strToU8(JSON.stringify({ ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences }));
+  checkManifestSize(manifest.length);
+  files['backup.json'] = [manifest, { level: 6 }];
   return { bytes: zipSync(files), missingMedia };
 }
 

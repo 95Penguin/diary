@@ -1,24 +1,59 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
+import { parseJsonArray } from './row-helpers.ts';
+import type { DraftImage } from '@/domain/journal';
+import { includePendingMedia } from './edit-recovery.ts';
 import { publishJournalDataChange } from '../utils/journal-data-events.ts';
 
-type DraftImage = { uri?: unknown };
+export async function listReferencedMediaUris(db: SQLiteDatabase): Promise<string[]> {
+  const referenced = new Set<string>();
+  await includePendingMedia(db, referenced);
+  const rows = await db.getAllAsync<{ uri: string | null }>(
+    `SELECT uri FROM entry_images
+     UNION SELECT paired_video_uri AS uri FROM entry_images
+     UNION SELECT thumbnail_uri AS uri FROM entry_images
+     UNION SELECT uri FROM follow_up_images
+     UNION SELECT paired_video_uri AS uri FROM follow_up_images
+     UNION SELECT thumbnail_uri AS uri FROM follow_up_images
+     UNION SELECT uri FROM time_capsule_images
+     UNION SELECT paired_video_uri AS uri FROM time_capsule_images
+     UNION SELECT thumbnail_uri AS uri FROM time_capsule_images`,
+  );
+  rows.forEach(({ uri }) => { if (uri) referenced.add(uri); });
+
+  const drafts = await db.getAllAsync<{ images_json: string }>('SELECT images_json FROM drafts');
+  drafts.forEach(({ images_json }) => {
+    parseJsonArray<DraftImage>(images_json).forEach((image) => {
+      [image.uri, image.pairedVideoUri, image.thumbnailUri].forEach((uri) => {
+        if (uri) referenced.add(uri);
+      });
+    });
+  });
+
+  const preferences = await db.getFirstAsync<{ value: string }>("SELECT value FROM kv_store WHERE key = 'app-preferences'");
+  if (preferences) {
+    try {
+      const avatarUri = (JSON.parse(preferences.value) as { avatarUri?: unknown }).avatarUri;
+      if (typeof avatarUri === 'string') referenced.add(avatarUri);
+    } catch {
+      // Invalid preferences are ignored here and repaired by the preferences provider.
+    }
+  }
+  return [...referenced];
+}
+
+// A file from the deletion candidate list might have been restored or shared
+// with another record. Never unlink it if we cannot confirm it is unreferenced.
+export async function removableMedia(db: SQLiteDatabase, candidates: { uri: string }[]) {
+  if (!candidates.length) return [];
+  try {
+    const retained = new Set(await listReferencedMediaUris(db));
+    return [...new Set(candidates.map((row) => row.uri).filter((uri) => !retained.has(uri)))];
+  } catch { return []; }
+}
 
 export async function cleanupOrphanMediaMetadata(db: SQLiteDatabase) {
-  const referenced = new Set<string>();
-  const rows = await db.getAllAsync<{ uri: string | null }>(`
-    SELECT uri FROM entry_images
-    UNION SELECT uri FROM follow_up_images
-    UNION SELECT uri FROM time_capsule_images
-  `);
-  rows.forEach(({ uri }) => { if (uri) referenced.add(uri); });
-  const drafts = await db.getAllAsync<{ images_json: string }>('SELECT images_json FROM drafts');
-  for (const draft of drafts) {
-    try {
-      const images = JSON.parse(draft.images_json) as DraftImage[];
-      if (Array.isArray(images)) images.forEach((image) => { if (typeof image.uri === 'string') referenced.add(image.uri); });
-    } catch { /* Invalid draft JSON is ignored by the draft reader too. */ }
-  }
+  const referenced = new Set(await listReferencedMediaUris(db));
   const metadata = await db.getAllAsync<{ uri: string }>('SELECT uri FROM media_metadata');
   const orphaned = metadata.filter(({ uri }) => !referenced.has(uri)).map(({ uri }) => uri);
   if (!orphaned.length) return 0;

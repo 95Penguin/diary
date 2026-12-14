@@ -1,10 +1,8 @@
 import { PageHeader } from '@/components/ui/page-header';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { AppState, BackHandler, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { BackHandler, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
 import * as ImagePicker from 'expo-image-picker';
-import * as Location from 'expo-location';
-import { reGeocode } from 'expo-gaode-map';
 import { SymbolView } from 'expo-symbols';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -12,8 +10,10 @@ import PagerView from 'react-native-pager-view';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 
-import { usePendingText } from '@/hooks/use-pending-text';
-import { getPendingText, setPendingText, createDraftId, createEntryWithDetails, deleteDraft, getDraft, getEntry, getLocationPageDetail, isNewFootprintLocation, saveDraft, saveLocationDetail, saveMediaMetadata, updateEntryWithDetails } from '@/database/journal-repository';
+import { useComposeLocation } from '@/hooks/use-compose-location';
+import { useComposeRecovery } from '@/hooks/use-compose-recovery';
+import { readEditState, writeEditState, type EditState, type EditorImage as SelectedImage } from '@/database/edit-recovery';
+import { getPendingText, createEntryWithDetails, getDraft, getEntry, getSavedAddress, isNewFootprintLocation, saveLocationDetail, saveMediaMetadata, updateEntryWithDetails } from '@/database/journal-repository';
 import { useComposeSuggestions } from '@/hooks/use-compose-suggestions';
 import { listJournalTemplates } from '@/database/template-repository';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
@@ -25,22 +25,17 @@ import { AppDialog } from '@/components/app-dialog';
 import { showAppDialog } from '@/components/app-dialog-host';
 import { DraggableMediaItem } from '@/components/draggable-media-item';
 import { MediaThumbnail, MediaViewer } from '@/components/media-view';
-import type { JournalMediaType } from '@/domain/journal';
 import { JOURNAL_MOODS, JOURNAL_WEATHERS } from '@/domain/journal-metadata';
 import { getPickerMediaType, preparePickedMedia } from '@/utils/picker-media';
 import { createPersistentVideoThumbnail } from '@/utils/video-thumbnail-cache';
 import { createPersistentImageThumbnail } from '@/utils/image-thumbnail-cache';
 import { journalPickerOptions, pickedMediaMetadata, pickedMediaSizeLabel } from '@/utils/image-quality';
 import { prepareImagesForStorage } from '@/utils/image-processing';
-import { formatLocationName } from '@/utils/location-name';
 import { LocationPickerModal } from '@/components/location-picker-modal';
 import { applyJournalTemplate, JOURNAL_TEMPLATES, type JournalTemplate } from '@/utils/journal-templates';
 import { recordAppError } from '@/utils/app-error-log';
 import { applyLocationPrivacy, type CoordinatePrivacyChoice } from '@/utils/location-privacy';
-import { wgs84ToGcj02 } from '@/utils/china-coordinates';
-import { rankNearbyPois } from '@/utils/location-poi';
 
-type SelectedImage = { id?: string; uri: string; width: number; height: number; fileName?: string | null; draftOwned?: boolean; mediaType?: JournalMediaType; pairedVideoUri?: string | null; pairedVideoFileName?: string | null; duration?: number | null; thumbnailUri?: string | null };
 const MOOD_ICONS: Record<string, string> = { 开心: '😊', 平静: '😌', 期待: '✨', 激动: '🤩', 感动: '🥹', 紧张: '😰', 焦虑: '😟', 难过: '😔', 疲惫: '😴', 生气: '😤' };
 const WEATHER_ICONS: Record<string, string> = { 晴: '☀️', 多云: '⛅', 阴: '☁️', 雨: '🌧️', 雷雨: '⛈️', 雪: '🌨️', 雾: '🌫️', 风: '🌬️', 霾: '😷' };
 
@@ -51,7 +46,6 @@ export default function ComposeScreen() {
   const { preferences, fontScale, readingBodyStyle, readingFontFamily, readingTheme } = useAppPreferences();
   const { id, date, draft: requestedDraftId, quick } = useLocalSearchParams<{ id?: string; date?: string; draft?: string; quick?: string }>();
   const isEditing = Boolean(id);
-  const pendingText = usePendingText(id, 'edit');
   const [initialOccurredAt] = useState(() => occurrenceTimeForDate(date ?? '', new Date()));
   const [content, setContent] = useState('');
   const [occurredAt, setOccurredAt] = useState(initialOccurredAt);
@@ -59,40 +53,28 @@ export default function ComposeScreen() {
   const [editingTime, setEditingTime] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [draftStatus, setDraftStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const [activeDraftId, setActiveDraftId] = useState<string | null>(requestedDraftId ?? null);
-  const activeDraftIdRef = useRef<string | null>(requestedDraftId ?? null);
-  const [originalContent, setOriginalContent] = useState('');
-  const [originalOccurredAt, setOriginalOccurredAt] = useState('');
-  const [timeChanged, setTimeChanged] = useState(false);
+  const [original, setOriginal] = useState<EditState | null>(null);
+  const leaving = useRef(false);
   const [images, setImages] = useState<SelectedImage[]>([]);
-  const [originalImageUris, setOriginalImageUris] = useState<string[]>([]);
   const [tags, setTags] = useState<string[]>([]);
   const [mood, setMood] = useState<string | null>(null);
   const [weather, setWeather] = useState<string | null>(null);
   const [activeMeta, setActiveMeta] = useState<'mood' | 'weather' | 'location' | 'tags' | null>(null);
-  const [locationName, setLocationName] = useState('');
-  const [locationAddress, setLocationAddress] = useState('');
-  const [latitude, setLatitude] = useState<number | null>(null);
-  const [longitude, setLongitude] = useState<number | null>(null);
-  const [locationAccuracy, setLocationAccuracy] = useState<number | null>(null);
-  const [locationCoordinateChanged, setLocationCoordinateChanged] = useState(false);
+  const {
+    locationName, setLocationName, locationAddress, setLocationAddress,
+    latitude, setLatitude, longitude, setLongitude, locationAccuracy, setLocationAccuracy,
+    locationCoordinateChanged, setLocationCoordinateChanged, locationDialog, setLocationDialog,
+    locationStatus, locating, fillCurrentLocation, stopLocating,
+  } = useComposeLocation();
   const [locationPickerVisible, setLocationPickerVisible] = useState(false);
   const [templatePickerVisible, setTemplatePickerVisible] = useState(false);
   const [journalTemplates, setJournalTemplates] = useState<JournalTemplate[]>(JOURNAL_TEMPLATES);
-  const [locating, setLocating] = useState(false);
-  const [locationStatus, setLocationStatus] = useState('');
-  const [originalTags, setOriginalTags] = useState<string[]>([]);
-  const [originalMood, setOriginalMood] = useState<string | null>(null);
-  const [originalWeather, setOriginalWeather] = useState<string | null>(null);
-  const [originalLocationName, setOriginalLocationName] = useState('');
   const [tagValue, setTagValue] = useState('');
   const [toast, setToast] = useState('');
   const [imageMenuVisible, setImageMenuVisible] = useState(false);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [exitConfirmationVisible, setExitConfirmationVisible] = useState(false);
   const [quickMode, setQuickMode] = useState(quick === '1' && !id && !requestedDraftId);
-  const [locationDialog, setLocationDialog] = useState<{ title: string; message: string; settings?: boolean } | null>(null);
   const { locations, suggestedTags } = useComposeSuggestions(activeMeta, locationName, tagValue, tags);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -101,10 +83,19 @@ export default function ComposeScreen() {
   const undoStackRef = useRef<string[]>([]);
   const redoStackRef = useRef<string[]>([]);
   const undoBatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const locationRequestRef = useRef(0);
-  const addressRequestRef = useRef(0);
-  const draftSaveVersionRef = useRef(0);
-  const appStateRef = useRef(AppState.currentState);
+  const editState = useMemo(() => ({
+    content, occurredAt, tags, mood, weather, images, locationName, latitude, longitude,
+    locationAddress, locationCoordinateChanged,
+  }), [content, occurredAt, tags, mood, weather, images, locationName, latitude, longitude, locationAddress, locationCoordinateChanged]);
+  const hasChanges = original !== null && (
+    content !== original.content || occurredAt !== original.occurredAt || mood !== original.mood ||
+    weather !== original.weather || locationName !== original.locationName || latitude !== original.latitude ||
+    longitude !== original.longitude || locationAddress !== original.locationAddress ||
+    images.length !== original.images.length || images.some((image, i) => image.uri !== original.images[i].uri) ||
+    tags.length !== original.tags.length || tags.some((tag, i) => tag !== original.tags[i])
+  );
+  const recovery = useComposeRecovery(id, requestedDraftId, loaded, editState, hasChanges, preferences.locationPrivacyMode);
+  const draftStatus = recovery.status;
 
   function leaveComposer() {
     if (router.canGoBack()) router.back();
@@ -119,7 +110,6 @@ export default function ComposeScreen() {
 
   function changeContent(next: string) {
     if (content === next) return;
-    pendingText.schedule(next === originalContent ? null : next);
     if (!undoBatchTimerRef.current) {
       undoStackRef.current = [...undoStackRef.current.slice(-49), content];
     }
@@ -140,7 +130,6 @@ export default function ComposeScreen() {
     undoBatchTimerRef.current = null;
     setCanUndo(Boolean(undoStackRef.current.length));
     setCanRedo(true);
-    pendingText.schedule(previous === originalContent ? null : previous);
     setContent(previous);
   }
 
@@ -153,7 +142,6 @@ export default function ComposeScreen() {
     undoBatchTimerRef.current = null;
     setCanUndo(true);
     setCanRedo(Boolean(redoStackRef.current.length));
-    pendingText.schedule(next === originalContent ? null : next);
     setContent(next);
   }
 
@@ -172,8 +160,6 @@ export default function ComposeScreen() {
   useEffect(() => () => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     if (undoBatchTimerRef.current) clearTimeout(undoBatchTimerRef.current);
-    locationRequestRef.current += 1;
-    addressRequestRef.current += 1;
   }, []);
 
   useEffect(() => {
@@ -186,36 +172,35 @@ export default function ComposeScreen() {
       if (id) {
         const entry = await getEntry(db, id);
         if (entry && active) {
-          const pending = await getPendingText(db, 'edit', id).catch(() => null);
+          const pending = await readEditState(db, id);
+          const text = pending ? null : await getPendingText(db, 'edit', id);
+          const base: EditState = {
+            content: entry.content, occurredAt: entry.occurredAt, mood: entry.mood, weather: entry.weather,
+            tags: entry.tags, images: entry.images, locationName: entry.locationName ?? '',
+            latitude: entry.latitude, longitude: entry.longitude, locationCoordinateChanged: false,
+            locationAddress: await getSavedAddress(db, entry.locationName ?? ''),
+          };
           if (!active) return;
-          let restoredText = entry.content;
-          if (pending !== null && pending !== entry.content) {
+          let next = base;
+          if (pending || (text !== null && text !== entry.content)) {
             const answer = await showAppDialog({
-              title: '继续上次的编辑？', message: pending ? pending.slice(0, 120) : '上次编辑清空了正文。',
-              actions: [{ label: '放弃修改', value: 'discard', tone: 'danger' }, { label: '恢复文字', value: 'restore', tone: 'primary' }],
+              title: '继续上次的编辑？', message: pending ? '还有未保存的修改，恢复后可继续编辑。' : text?.slice(0, 120) || '上次编辑清空了正文。',
+              actions: [{ label: '放弃修改', value: 'discard', tone: 'danger' }, { label: '恢复修改', value: 'restore', tone: 'primary' }],
             });
             if (!active) return;
             if (!answer) { leaveComposer(); return; }
-            if (answer === 'restore') restoredText = pending;
-            else {
-              try { await setPendingText(db, 'edit', id, null); }
-              catch (error) {
-                void recordAppError('draft.discard-text', error);
-                await showAppDialog({ title: '暂时无法清除临时文字', message: '原记录未改动，请重新打开再试。' });
-                if (active) leaveComposer();
-                return;
-              }
-            }
+            if (answer === 'restore') next = pending ?? { ...base, content: text ?? entry.content };
+            else await writeEditState(db, id, null);
           }
-          setContent(restoredText); setOccurredAt(entry.occurredAt); setTimeValue(toLocalDateTimeInput(entry.occurredAt));
-          setOriginalContent(entry.content); setOriginalOccurredAt(entry.occurredAt); setTimeChanged(false); setImages(entry.images); setOriginalImageUris(entry.images.map((image) => image.uri)); setTags(entry.tags); setOriginalTags(entry.tags); setMood(entry.mood); setOriginalMood(entry.mood); setWeather(entry.weather); setOriginalWeather(entry.weather); setLocationName(entry.locationName ?? ''); setOriginalLocationName(entry.locationName ?? ''); setLatitude(entry.latitude); setLongitude(entry.longitude);
-          if (entry.locationName) {
-            const detail = await getLocationPageDetail(db, entry.locationName);
-            if (active) setLocationAddress(detail?.address ?? '');
-          }
+          if (!active) return;
+          setOriginal(base);
+          setContent(next.content); setOccurredAt(next.occurredAt); setTimeValue(toLocalDateTimeInput(next.occurredAt));
+          setImages(next.images); setTags(next.tags); setMood(next.mood); setWeather(next.weather);
+          setLocationName(next.locationName); setLatitude(next.latitude); setLongitude(next.longitude);
+          setLocationCoordinateChanged(next.locationCoordinateChanged); setLocationAddress(next.locationAddress);
         } else if (active) {
           await showAppDialog({ title: '记录不存在', message: '这条记录可能已经被删除。' });
-          leaveComposer();
+          leaveComposer(); return;
         }
       } else if (requestedDraftId) {
         const draft = await getDraft(db, requestedDraftId);
@@ -225,7 +210,7 @@ export default function ComposeScreen() {
           setImages(draft.images.map((image) => ({ ...image, id: 'draft-image', draftOwned: true })));
         } else if (active) {
           await showAppDialog({ title: '草稿不存在', message: '这份草稿可能已经被删除。' });
-          leaveComposer();
+          leaveComposer(); return;
         }
       } else {
         if (date && active) {
@@ -234,181 +219,19 @@ export default function ComposeScreen() {
         }
       }
       if (active) { setLoaded(true); setTimeout(() => inputRef.current?.focus(), 200); }
-    })();
+    })().catch(async (error) => {
+      if (!active) return;
+      void recordAppError('compose.load', error);
+      await showAppDialog({ title: '暂时无法读取编辑内容', message: '已保留本机数据，请重新打开后再试。' });
+      if (active) leaveComposer();
+    });
     return () => { active = false; };
-  }, [date, db, id, requestedDraftId]);
-
-  useEffect(() => {
-    if (!loaded || isEditing || saving) return;
-    const timer = setTimeout(() => {
-      const hasDraft = Boolean(content.trim() || images.length || tags.length || mood || weather || locationName.trim());
-      if (hasDraft) {
-        const saveVersion = ++draftSaveVersionRef.current;
-        setDraftStatus('saving');
-        const nextId = activeDraftIdRef.current ?? createDraftId();
-        if (!activeDraftIdRef.current) { activeDraftIdRef.current = nextId; setActiveDraftId(nextId); }
-        void saveDraft(db, { id: nextId, content, occurredAt, updatedAt: new Date().toISOString(), tags, mood, weather, images: images.map(({ uri, width, height, mediaType, pairedVideoUri, duration, thumbnailUri }) => ({ uri, width, height, mediaType, pairedVideoUri, duration, thumbnailUri })), locationName: locationName.trim() || null, latitude, longitude })
-          .then(() => {
-            if (draftSaveVersionRef.current === saveVersion) setDraftStatus('saved');
-          })
-          .catch((error) => {
-            void recordAppError('compose.auto-save-draft', error);
-            if (draftSaveVersionRef.current === saveVersion) setDraftStatus('error');
-            showToast('草稿自动保存失败');
-          });
-      } else if (activeDraftIdRef.current) {
-        draftSaveVersionRef.current += 1;
-        void deleteDraft(db, activeDraftIdRef.current).then((uris) => uris.forEach(deleteJournalImage)).catch(() => showToast('草稿清理失败'));
-        activeDraftIdRef.current = null;
-        setActiveDraftId(null);
-        setDraftStatus('idle');
-      } else {
-        draftSaveVersionRef.current += 1;
-        setDraftStatus('idle');
-      }
-    }, 500);
-    return () => clearTimeout(timer);
-  }, [activeDraftId, content, db, images, isEditing, latitude, loaded, locationName, longitude, mood, occurredAt, saving, tags, weather]);
-
-  async function fillCurrentLocation() {
-    if (locating) return;
-    const requestId = ++locationRequestRef.current;
-    const startedAt = Date.now();
-    setLocating(true);
-    setLocationStatus('正在查找可用位置…');
-
-    const formatElapsed = () => {
-      const elapsed = Date.now() - startedAt;
-      return elapsed < 1000 ? `${elapsed} 毫秒` : `${(elapsed / 1000).toFixed(1)} 秒`;
-    };
-
-    const resolveAddress = async (position: Location.LocationObject, source: string) => {
-      const addressRequest = ++addressRequestRef.current;
-      const { latitude: nextLatitude, longitude: nextLongitude, accuracy } = position.coords;
-      if (requestId !== locationRequestRef.current) return;
-      setLocationStatus(`${source}${accuracy != null ? ` · 约 ±${Math.max(1, Math.round(accuracy))} 米` : ''} · 地址解析中…`);
-      try {
-        const systemAddressPromise = Location.reverseGeocodeAsync({ latitude: nextLatitude, longitude: nextLongitude });
-        const gaodeResult = Platform.OS === 'android' ? await Promise.race([
-          reGeocode({ location: wgs84ToGcj02({ latitude: nextLatitude, longitude: nextLongitude }), radius: 200 }),
-          new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error('gaode-address-timeout')), 4000);
-          }),
-        ]).catch(() => null) : null;
-        const nearbyPoi = gaodeResult ? rankNearbyPois(gaodeResult.pois)[0] : null;
-        const addresses = nearbyPoi ? [] : await Promise.race([
-          systemAddressPromise,
-          new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error('address-timeout')), 6000);
-          }),
-        ]);
-        if (requestId !== locationRequestRef.current || addressRequest !== addressRequestRef.current) return;
-        const nextLocationName = nearbyPoi?.name || formatLocationName(addresses[0]);
-        if (nextLocationName) {
-          const systemAddress = addresses[0]?.formattedAddress?.trim();
-          setLocationAddress(gaodeResult?.formattedAddress?.trim() || systemAddress || nearbyPoi?.address?.trim() || '');
-          setLocationName(nextLocationName);
-          setLocationStatus(`${source}${accuracy != null ? ` · 约 ±${Math.max(1, Math.round(accuracy))} 米` : ''} · ${formatElapsed()}`);
-        } else {
-          setLocationStatus(`${source} · 坐标已保存，未查询到地址`);
-        }
-      } catch {
-        if (requestId === locationRequestRef.current && addressRequest === addressRequestRef.current) {
-          setLocationStatus(`${source} · 坐标已保存，地址解析暂不可用`);
-        }
-      }
-    };
-
-    const applyPosition = (position: Location.LocationObject, source: string) => {
-      if (requestId !== locationRequestRef.current) return;
-      const { latitude: nextLatitude, longitude: nextLongitude, accuracy } = position.coords;
-      setLatitude(nextLatitude);
-      setLongitude(nextLongitude);
-      setLocationCoordinateChanged(true);
-      setLocationAccuracy(accuracy);
-      setLocationAddress('');
-      setLocationName(`${nextLatitude.toFixed(5)}, ${nextLongitude.toFixed(5)}`);
-      setLocationStatus(`${source}${accuracy != null ? ` · 约 ±${Math.max(1, Math.round(accuracy))} 米` : ''} · ${formatElapsed()}`);
-      setLocating(false);
-      void resolveAddress(position, source);
-    };
-
-    try {
-      const provider = await Location.getProviderStatusAsync();
-      if (!provider.locationServicesEnabled) {
-        setLocationStatus('系统定位服务未开启');
-        setLocationDialog({ title: '定位服务未开启', message: '请先打开手机定位服务，或直接手动填写地点。' });
-        return;
-      }
-      let permission = await Location.getForegroundPermissionsAsync();
-      if (!permission.granted && permission.canAskAgain) {
-        permission = await Location.requestForegroundPermissionsAsync();
-      }
-      if (!permission.granted) {
-        setLocationStatus('没有位置权限');
-        setLocationDialog({
-          title: '没有定位权限',
-          message: permission.canAskAgain
-            ? '请允许拾时在使用期间获取位置，或直接手动填写地点。'
-            : '定位权限已被关闭，请前往系统设置允许拾时获取位置。',
-          settings: !permission.canAskAgain,
-        });
-        return;
-      }
-      if (Platform.OS === 'android' && provider.networkAvailable === false) {
-        try {
-          await Location.enableNetworkProviderAsync();
-        } catch {
-          // The user can decline Google's high-accuracy prompt; GPS may still work.
-        }
-      }
-      const freshPosition = Promise.race([
-        Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Balanced,
-          mayShowUserSettingsDialog: true,
-        }),
-        new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error('coordinate-timeout')), 12_000);
-        }),
-      ]);
-      const recentPosition = await Location.getLastKnownPositionAsync({
-        maxAge: 2 * 60 * 60 * 1000,
-        requiredAccuracy: 1000,
-      });
-      if (recentPosition) {
-        applyPosition(recentPosition, '快速定位');
-        void freshPosition.then((position) => {
-          if (requestId !== locationRequestRef.current) return;
-          const recentAccuracy = recentPosition.coords.accuracy ?? Number.POSITIVE_INFINITY;
-          const freshAccuracy = position.coords.accuracy ?? Number.POSITIVE_INFINITY;
-          if (freshAccuracy < recentAccuracy * 0.8) applyPosition(position, '精准定位');
-        }).catch(() => {
-          // A cached coordinate is already usable; a failed refinement is non-blocking.
-        });
-      } else {
-        applyPosition(await freshPosition, '精准定位');
-      }
-    } catch (error) {
-      if (requestId !== locationRequestRef.current) return;
-      const timedOut = error instanceof Error && error.message === 'coordinate-timeout';
-      setLocationDialog({
-        title: timedOut ? '定位超时' : '无法获取坐标',
-        message: timedOut
-          ? '12 秒内没有收到系统坐标，也没有可用的最近坐标。请打开 Wi-Fi 或移动网络后重试，也可以直接填写地点。'
-          : '系统定位暂时没有返回坐标。请检查拾时的位置权限后重试，或直接填写地点。',
-        settings: true,
-      });
-      setLocationStatus(timedOut ? '定位超时，可尝试地图选点' : '暂时无法获取坐标');
-    }
-    finally {
-      if (requestId === locationRequestRef.current) setLocating(false);
-    }
-  }
+  }, [date, db, id, requestedDraftId, setLatitude, setLongitude, setLocationAddress, setLocationCoordinateChanged, setLocationName]);
 
   async function applyTime() {
     const parsed = parseLocalDateTime(timeValue);
     if (!parsed) { await showAppDialog({ title: '时间格式不正确', message: '请使用 YYYY-MM-DD HH:mm，例如 2026-07-19 14:36。' }); return; }
-    setOccurredAt(parsed); setTimeChanged(true); setEditingTime(false);
+    setOccurredAt(parsed); setEditingTime(false);
   }
 
   async function addImages(assets: ImagePicker.ImagePickerAsset[]) {
@@ -499,11 +322,15 @@ export default function ComposeScreen() {
   }
 
   async function discardChanges() {
+    if (leaving.current) return;
+    leaving.current = true;
     setExitConfirmationVisible(false);
     try {
-      await pendingText.flush();
-      if (id) await setPendingText(db, 'edit', id, null);
+      await recovery.pause();
+      if (id) await writeEditState(db, id, null);
     } catch (error) {
+      recovery.resume();
+      leaving.current = false;
       void recordAppError('draft.discard-text', error);
       await showAppDialog({ title: '暂时无法清除临时文字', message: '仍保留当前编辑，请稍后再试。' });
       return;
@@ -516,9 +343,11 @@ export default function ComposeScreen() {
   }
 
   async function save() {
-    if ((!content.trim() && !images.length) || saving) return;
+    if ((!content.trim() && !images.length) || saving || leaving.current) return;
+    leaving.current = true;
     setSaving(true);
-    await pendingText.flush();
+    stopLocating();
+    const draftId = await recovery.pause();
     const newlyPersisted: string[] = [];
     let entryCommitted = false;
     try {
@@ -553,20 +382,14 @@ export default function ComposeScreen() {
         ? await isNewFootprintLocation(db, locationName, privateLatitude, privateLongitude)
         : false;
       if (id) {
-        // Editing text must never move an older entry to today. Only an explicitly
-        // confirmed time change is allowed to replace the original occurrence time.
         removedUris = await updateEntryWithDetails(
-          db, id, { content, occurredAt: timeChanged ? occurredAt : originalOccurredAt, mood, weather, locationName, latitude: privateLatitude, longitude: privateLongitude }, savedImages, tags,
+          db, id, { content, occurredAt, mood, weather, locationName, latitude: privateLatitude, longitude: privateLongitude }, savedImages, tags,
         );
       } else {
-        entryId = await createEntryWithDetails(db, { content, occurredAt, mood, weather, locationName, latitude: privateLatitude, longitude: privateLongitude }, savedImages, tags);
+        entryId = await createEntryWithDetails(db, { content, occurredAt, mood, weather, locationName, latitude: privateLatitude, longitude: privateLongitude }, savedImages, tags, draftId);
       }
       if (!entryId) throw new Error('Missing entry id');
       entryCommitted = true;
-      if (!id && activeDraftIdRef.current) {
-        try { await deleteDraft(db, activeDraftIdRef.current, true); }
-        catch (error) { void recordAppError('compose.cleanup-saved-draft', error); }
-      }
       if (locationName.trim() && privateLatitude != null && privateLongitude != null) {
         if (locationAddress.trim()) {
           try {
@@ -582,52 +405,33 @@ export default function ComposeScreen() {
     } catch (error) {
       void recordAppError('compose.save-entry', error);
       if (!entryCommitted) {
+        leaving.current = false;
+        recovery.resume();
         newlyPersisted.forEach(deleteJournalImage);
         await showAppDialog({ title: '保存失败', message: '这次内容还没有完整保存，请稍后重试。' });
       } else {
         await showAppDialog({ title: '记录已保存', message: '记录已经写入数据库，但保存后的页面没有正常打开。请返回时间轴查看。' });
+        leaveComposer();
       }
       setSaving(false);
     }
   }
 
-  async function persistCurrentDraft(silent = false) {
-    if (isEditing || !(content.trim() || images.length || tags.length || mood || weather || locationName.trim())) return;
-    const nextId = activeDraftIdRef.current ?? createDraftId();
-    if (!activeDraftIdRef.current) { activeDraftIdRef.current = nextId; setActiveDraftId(nextId); }
-    try {
-      const saveVersion = ++draftSaveVersionRef.current;
-      setDraftStatus('saving');
-      await saveDraft(db, { id: nextId, content, occurredAt, updatedAt: new Date().toISOString(), tags, mood, weather, images: images.map(({ uri, width, height, mediaType, pairedVideoUri, duration, thumbnailUri }) => ({ uri, width, height, mediaType, pairedVideoUri, duration, thumbnailUri })), locationName: locationName.trim() || null, latitude, longitude });
-      if (draftSaveVersionRef.current === saveVersion) setDraftStatus('saved');
-    } catch (error) {
-      void recordAppError('compose.save-draft-on-exit', error);
-      setDraftStatus('error');
-      if (!silent) await showAppDialog({ title: '草稿保存失败', message: '当前内容暂时无法写入草稿箱，请返回后再次确认。' });
-      throw new Error('draft-save-failed');
-    }
+  async function retryDraft() {
+    try { await recovery.flush(); }
+    catch { showToast('保存失败，点击重试'); }
   }
 
-  const persistDraftOnBackground = useEffectEvent(async () => {
-    if (loaded && !saving) await persistCurrentDraft(true);
-  });
-
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => {
-      const wasActive = appStateRef.current === 'active';
-      appStateRef.current = state;
-      if (wasActive && state !== 'active') void persistDraftOnBackground().catch(() => undefined);
-    });
-    return () => subscription.remove();
-  }, []);
-
   async function cancel() {
-    if (saving) return;
-    const hasChanges = content !== originalContent || occurredAt !== originalOccurredAt || mood !== originalMood || weather !== originalWeather || locationName !== originalLocationName || JSON.stringify(images.map((image) => image.uri)) !== JSON.stringify(originalImageUris) || JSON.stringify(tags) !== JSON.stringify(originalTags);
-    if (isEditing && hasChanges) setExitConfirmationVisible(true);
-    else {
-      try { await persistCurrentDraft(); leaveComposer(); }
-      catch { /* Keep the composer open so the user can retry. */ }
+    if (saving || leaving.current) return;
+    if (isEditing && hasChanges) { setExitConfirmationVisible(true); return; }
+    leaving.current = true;
+    try {
+      await recovery.flush();
+      leaveComposer();
+    } catch {
+      leaving.current = false;
+      await showAppDialog({ title: '草稿保存失败', message: '已保留当前编辑，请重试。' });
     }
   }
 
@@ -673,7 +477,7 @@ export default function ComposeScreen() {
             <DraggableMediaItem accessibilityLabel={`第 ${index + 1} 个媒体，轻点预览，长按拖动排序`} columns={4} count={images.length} index={index} itemStride={72} onMove={reorderImage} onPress={() => setPreviewIndex(index)} verticalStride={72}>
               <MediaThumbnail media={{ uri: image.uri, mediaType: image.mediaType ?? 'image', pairedVideoUri: image.pairedVideoUri ?? null, duration: image.duration ?? null, thumbnailUri: image.thumbnailUri ?? null }} allowRuntimeVideoPoster style={styles.imagePreview} />
             </DraggableMediaItem>
-            <Pressable accessibilityLabel="移除媒体" onPress={() => { if (image.draftOwned) { deleteJournalImage(image.uri); if (image.pairedVideoUri) deleteJournalImage(image.pairedVideoUri); if (image.thumbnailUri) deleteJournalImage(image.thumbnailUri); } setImages((current) => current.filter((_, itemIndex) => itemIndex !== index)); }} style={styles.removeImage}><Text style={styles.removeImageText}>×</Text></Pressable>
+            <Pressable accessibilityLabel="移除媒体" onPress={() => { setImages((current) => current.filter((_, itemIndex) => itemIndex !== index)); }} style={styles.removeImage}><Text style={styles.removeImageText}>×</Text></Pressable>
           </View>)}
           {images.length < 9 ? <Pressable accessibilityLabel="添加图片或视频" onPress={openImageMenu} style={[styles.addImage, { borderColor: readingTheme.border }]}><Text style={[styles.addImageIcon, { color: readingTheme.accent }]}>＋</Text></Pressable> : null}
         </View>
@@ -690,16 +494,16 @@ export default function ComposeScreen() {
         {activeMeta === 'weather' ? <View style={[styles.metaEditor, { backgroundColor: readingTheme.background }]}><ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.metaChoiceScroll} contentContainerStyle={styles.moods}>
           {JOURNAL_WEATHERS.map((item) => <Pressable accessibilityLabel={`天气：${item}`} key={item} onPress={() => setWeather((current) => current === item ? null : item)} style={[styles.moodChip, { backgroundColor: readingTheme.surface }, weather === item && styles.moodChipActive]}><Text style={[styles.moodText, { color: readingTheme.secondary }, weather === item && styles.moodTextActive]}>{WEATHER_ICONS[item]} {item}</Text></Pressable>)}
         </ScrollView></View> : null}
-        {activeMeta === 'location' ? <View style={[styles.metaEditor, { backgroundColor: readingTheme.background }]}><Text style={[styles.metaEditorLabel, { color: readingTheme.secondary }]}>地点显示名称</Text><View style={styles.locationRow}><TextInput maxLength={100} value={locationName} onChangeText={(value) => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocationName(value); setLocationStatus(''); setLocating(false); }} placeholder="例如：学校、家、咖啡店" placeholderTextColor={readingTheme.secondary} style={[styles.locationInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Pressable accessibilityLabel="使用当前位置" disabled={locating} onPress={() => void fillCurrentLocation()} style={[styles.locationButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.locationButtonText, { color: readingTheme.accent }]}>{locating ? '获取坐标…' : '⌖ 自动定位'}</Text></Pressable></View><View style={styles.locationTools}><Pressable onPress={() => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocating(false); setLocationPickerVisible(true); }} style={[styles.locationTool, { backgroundColor: readingTheme.surface }]}><Text style={[styles.locationButtonText, { color: readingTheme.accent }]}>在地图上选择 / 搜索</Text></Pressable>{locationStatus ? <Text numberOfLines={2} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{locationStatus}</Text> : latitude != null && longitude != null ? <Text numberOfLines={1} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{latitude.toFixed(5)}, {longitude.toFixed(5)}{locationAccuracy != null ? ` · 约 ±${Math.round(locationAccuracy)} 米` : ''}</Text> : <Text style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>还没有坐标，地点不会出现在足迹地图</Text>}</View>{locations.length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用地点</Text><View style={styles.suggestionRow}>{locations.map((item) => <Pressable key={item} onPress={() => { locationRequestRef.current += 1; addressRequestRef.current += 1; setLocationName(item); setLocationAddress(''); setLatitude(null); setLongitude(null); setLocationAccuracy(null); setLocationStatus(''); }} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} style={[styles.suggestionText, { color: readingTheme.accent }]}>⌖ {item}</Text></Pressable>)}</View></View> : null}</View> : null}
+        {activeMeta === 'location' ? <View style={[styles.metaEditor, { backgroundColor: readingTheme.background }]}><Text style={[styles.metaEditorLabel, { color: readingTheme.secondary }]}>地点显示名称</Text><View style={styles.locationRow}><TextInput maxLength={100} value={locationName} onChangeText={(value) => { stopLocating(); setLocationName(value); }} placeholder="例如：学校、家、咖啡店" placeholderTextColor={readingTheme.secondary} style={[styles.locationInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Pressable accessibilityLabel="使用当前位置" disabled={locating} onPress={() => void fillCurrentLocation()} style={[styles.locationButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.locationButtonText, { color: readingTheme.accent }]}>{locating ? '获取坐标…' : '⌖ 自动定位'}</Text></Pressable></View><View style={styles.locationTools}><Pressable onPress={() => { stopLocating(); setLocationPickerVisible(true); }} style={[styles.locationTool, { backgroundColor: readingTheme.surface }]}><Text style={[styles.locationButtonText, { color: readingTheme.accent }]}>在地图上选择 / 搜索</Text></Pressable>{locationStatus ? <Text numberOfLines={2} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{locationStatus}</Text> : latitude != null && longitude != null ? <Text numberOfLines={1} style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>{latitude.toFixed(5)}, {longitude.toFixed(5)}{locationAccuracy != null ? ` · 约 ±${Math.round(locationAccuracy)} 米` : ''}</Text> : <Text style={[styles.locationCoordinate, { color: readingTheme.secondary }]}>还没有坐标，地点不会出现在足迹地图</Text>}</View>{locations.length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用地点</Text><View style={styles.suggestionRow}>{locations.map((item) => <Pressable key={item} onPress={() => { stopLocating(); setLocationName(item); setLocationAddress(''); setLatitude(null); setLongitude(null); setLocationAccuracy(null); }} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} style={[styles.suggestionText, { color: readingTheme.accent }]}>⌖ {item}</Text></Pressable>)}</View></View> : null}</View> : null}
         {activeMeta === 'tags' ? <View style={[styles.metaEditor, styles.tagEditor, { backgroundColor: readingTheme.background }]}>
           {tags.length ? <View style={styles.selectedTagRow}>{tags.map((tag) => <Pressable accessibilityLabel={`移除标签 ${tag}`} key={tag} onPress={() => setTags((current) => current.filter((item) => item !== tag))} style={[styles.tagChip, { backgroundColor: readingTheme.surface }]}><Text style={[styles.tagChipText, { color: readingTheme.accent }]}>#{tag}　×</Text></Pressable>)}</View> : null}
           {tags.length < 5 ? <View style={[styles.tagInputRow, { backgroundColor: readingTheme.surface }]}><TextInput value={tagValue} onChangeText={changeTagValue} onBlur={() => addTag()} onSubmitEditing={() => addTag()} returnKeyType="done" blurOnSubmit placeholder="输入标签名称" placeholderTextColor={readingTheme.secondary} style={[styles.tagInput, { color: readingTheme.text }]} />{tagValue.trim() ? <Pressable accessibilityLabel="添加标签" hitSlop={6} onPress={() => addTag()} style={styles.tagAddButton}><Text style={styles.tagAddText}>添加</Text></Pressable> : null}</View> : null}
           {tags.length < 5 && suggestedTags.length ? <View style={styles.suggestionArea}><Text style={[styles.suggestionLabel, { color: readingTheme.secondary }]}>常用标签</Text><View style={styles.suggestionRow}>{suggestedTags.map((item) => <Pressable key={item} onPress={() => addTag(item)} style={[styles.suggestionChip, { backgroundColor: readingTheme.surface }]}><Text style={[styles.suggestionText, { color: readingTheme.accent }]}>#{item}</Text></Pressable>)}</View></View> : null}
         </View> : null}
         </View>
-        <View style={styles.editorMeta}>{!isEditing && draftStatus !== 'idle'
-          ? <Text style={[styles.draft, { color: draftStatus === 'error' ? colors.danger : readingTheme.secondary }]}>
-            {draftStatus === 'saving' ? '正在保存草稿…' : draftStatus === 'saved' ? '草稿已保存' : '草稿保存失败，请稍后重试'}
+        <View style={styles.editorMeta}>{draftStatus === 'error' || (!isEditing && draftStatus !== 'idle')
+          ? <Text onPress={draftStatus === 'error' ? () => void retryDraft() : undefined} style={[styles.draft, { color: draftStatus === 'error' ? colors.danger : readingTheme.secondary }]}>
+            {draftStatus === 'saving' ? '正在保存草稿…' : draftStatus === 'saved' ? '草稿已保存' : '自动保存失败，点击重试'}
           </Text>
           : <View />}<Text style={[styles.counter, { color: readingTheme.secondary }]}>{content.length}/10000</Text></View>
       </ScrollView>

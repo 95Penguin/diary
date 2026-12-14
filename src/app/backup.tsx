@@ -7,9 +7,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import * as DocumentPicker from 'expo-document-picker';
-import { Directory, File, Paths } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
 
-import { readSleepBackup } from '@/database/sleep-repository';
+import { isSleepOnlyBackup, prepareRecoverySnapshot } from '@/utils/recovery-snapshot';
 import { getJournalStats, getLastExportAt, getLegacyExportAt, importJournalBackup, listReferencedMediaUris, recordVerifiedBackup } from '@/database/journal-repository';
 import { BackupPassword } from '@/components/backup-password';
 import { backupIssue, getBackupOptions, getBackupPolicy, updateBackupOptions, type BackupOptions } from '@/utils/backup-options';
@@ -22,7 +22,7 @@ import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { exportBackupUri } from '@/utils/backup-export';
 import { materializeBackupImages } from '@/utils/backup-images';
 import { parseJournalBackup } from '@/utils/backup-import';
-import { inspectZipBackupFile, materializeZipBackupFile, storeRecoverySnapshotFile } from '@/utils/backup-zip';
+import { inspectZipBackupFile, materializeZipBackupFile } from '@/utils/backup-zip';
 import { formatShortDateTime } from '@/utils/date';
 import { deleteJournalImage } from '@/utils/image-storage';
 import { useAppPreferences, type BackupReminderDays } from '@/preferences/app-preferences';
@@ -42,42 +42,6 @@ function formatBytes(bytes: number) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
-}
-
-function isSleepOnlyBackup(backup: JournalBackup) {
-  const catalog = backup.metadataCatalog;
-  const hasCatalogData = Boolean(catalog && (
-    catalog.tags.length || catalog.locations.length || catalog.pinnedTags.length
-    || catalog.pinnedLocations.length || Object.keys(catalog.locationDetails).length
-  ));
-  const hasOtherData = backup.drafts?.length || backup.entries.length || backup.followUps.length || backup.tags.length
-    || backup.images.length || backup.followUpImages?.length || backup.timeCapsules?.length
-    || backup.timeCapsuleReplies?.length || backup.timeCapsuleImages?.length || backup.versions?.length
-    || backup.suppressedMemoryEntryIds?.length || backup.timePixelCategories?.length
-    || backup.timePixelRanges?.length || backup.mediaMetadata?.length || backup.timePixelSettings
-    || backup.journalTemplates || backup.appPreferences || hasCatalogData;
-  return !hasOtherData && Boolean(backup.sleepRecords?.length || backup.sleepRecordDeletions?.length);
-}
-
-async function storeSleepCorrectionSnapshot(data: Awaited<ReturnType<typeof readSleepBackup>>) {
-  const snapshot: JournalBackup = {
-    format: 'shishi-journal', version: 16, exportedAt: new Date().toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    entries: [], followUps: [], images: [], tags: [],
-    ...data,
-  };
-  const directory = new Directory(Paths.document, 'recovery-snapshots');
-  directory.create({ idempotent: true, intermediates: true });
-  const file = new File(directory, `sleep-before-correction-${Date.now()}.json`);
-  file.create({ intermediates: true });
-  try {
-    file.write(JSON.stringify(snapshot));
-    const verified = parseJournalBackup(await file.text());
-    if (verified.sleepRecords?.length !== snapshot.sleepRecords?.length || verified.sleepRecordDeletions?.length !== snapshot.sleepRecordDeletions?.length) throw new Error('recovery-snapshot-verification-failed');
-    return { uri: file.uri, size: file.size, retained: 1 };
-  } catch (error) {
-    if (file.exists) file.delete();
-    throw error;
-  }
 }
 
 export default function BackupScreen() {
@@ -418,8 +382,7 @@ export default function BackupScreen() {
       }
     } catch (error) {
       void recordAppError('backup.read-restore-file', error);
-      const reason = error instanceof Error ? error.message : '';
-      setMessage(reason === 'unsupported-backup' ? '暂不支持这个备份版本' : '无法读取这个备份文件');
+      setMessage(backupIssue(error) ?? '无法读取这个备份文件');
     }
   }
 
@@ -442,23 +405,10 @@ export default function BackupScreen() {
     setOperationProgress({ label: '正在准备恢复', value: 0.03 });
     let createdImageUris: string[] = [];
     let imported = false;
-    let safetySnapshot: Awaited<ReturnType<typeof storeRecoverySnapshotFile>> | null = null;
-    let snapshotArchive: GeneratedArchive | null = null;
+    let safetySnapshot = false;
     let restoreStage: 'snapshot' | 'media' | 'database' | 'preferences' = 'snapshot';
     try {
-      if (sleepOnly && pendingBackup.sleepHistoryCorrection) {
-        setOperationProgress({ label: '正在保存睡眠记录快照', value: 0.12 });
-        const currentData = await readSleepBackup(db);
-        safetySnapshot = await storeSleepCorrectionSnapshot(currentData);
-      } else if (!sleepOnly) {
-        setOperationProgress({ label: '正在创建恢复前安全快照', value: 0.04 });
-        const policy = await getBackupPolicy(db);
-        snapshotArchive = await verifiedBackup(db,
-          backupProgress(setOperationProgress, '正在备份当前数据', '正在备份当前数据', 0.04, 0.32), policy,
-        );
-        if (snapshotArchive.missingMedia) throw new Error('recovery-snapshot-incomplete');
-        safetySnapshot = await storeRecoverySnapshotFile(snapshotArchive.uri, 3, pendingZipUri, policy.password);
-      }
+      safetySnapshot = await prepareRecoverySnapshot(db, pendingBackup, pendingZipUri, setOperationProgress);
       restoreStage = 'media';
       const reportProgress = backupProgress(setOperationProgress, '正在恢复媒体', '正在恢复数据', 0.36, 0.84);
       const materialized = pendingZipUri
@@ -523,7 +473,6 @@ export default function BackupScreen() {
               : `合并数据失败，原有记录没有被清空${safetySnapshot ? '，恢复前快照已保留' : ''}。请到“关于拾时”查看诊断信息。`));
     } finally {
       if (safetySnapshot) setSnapshotRevision((value) => value + 1);
-      deleteGeneratedArchive(snapshotArchive);
     }
   }
 

@@ -1,10 +1,10 @@
 import { LoadError, PageLoading, PageState } from '@/components/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, InteractionManager, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
 import * as Sharing from 'expo-sharing';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,7 +13,7 @@ import { MediaThumbnail, MediaViewer } from '@/components/media-view';
 import { MediaMonthPicker } from '@/components/media-month-picker';
 import { BottomSheet } from '@/components/ui/bottom-sheet';
 import { ButtonLabel, DangerButton, PrimaryButton, SecondaryButton } from '@/components/ui/buttons';
-import { listJournalMedia } from '@/database/journal-repository';
+import { useLibraryMedia, useMediaPreview } from '@/hooks/use-library-media';
 import { removeMissingLibraryMediaReference, updateLibraryMediaThumbnail } from '@/database/media-maintenance';
 import type { LibraryMedia } from '@/domain/journal';
 import { useAppPreferences } from '@/preferences/app-preferences';
@@ -25,7 +25,6 @@ import { createPersistentImageThumbnail } from '@/utils/image-thumbnail-cache';
 import { createPersistentVideoThumbnail } from '@/utils/video-thumbnail-cache';
 import { deleteJournalImage } from '@/utils/image-storage';
 import { showAppDialog } from '@/components/app-dialog-host';
-import { useJournalDataRevision } from '@/hooks/use-journal-data-revision';
 
 const FILTERS: { key: MediaLibraryFilter; label: string }[] = [
   { key: 'all', label: '全部' }, { key: 'image', label: '图片' }, { key: 'video', label: '视频' },
@@ -38,45 +37,20 @@ export default function MediaLibraryScreen() {
   const { readingTheme } = useAppPreferences();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const [media, setMedia] = useState<LibraryMedia[]>([]);
+  const { media, setMedia, loading, loadError, retry, revision } = useLibraryMedia(db);
   const [filter, setFilter] = useState<MediaLibraryFilter>('all');
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [scrolling, setScrolling] = useState(false);
   const [viewerChromeVisible, setViewerChromeVisible] = useState(true);
   const [monthIndexVisible, setMonthIndexVisible] = useState(false);
   const [monthIndexKey, setMonthIndexKey] = useState<string | null>(null);
   const [monthIndexYear, setMonthIndexYear] = useState<number | null>(null);
   const [details, setDetails] = useState<MediaDetailState | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
   const [detailWorking, setDetailWorking] = useState(false);
   const listRef = useRef<FlatList<MediaLibraryListItem>>(null);
   const viewerRef = useRef<FlatList<LibraryMedia>>(null);
-  const loadedRef = useRef(false);
   const selectedPreviewKeyRef = useRef<string | null>(null);
   const detailRequestIdRef = useRef(0);
-  const mediaRevision = useJournalDataRevision(['entries', 'media']);
-
-  useFocusEffect(useCallback(() => {
-    void mediaRevision;
-    void reloadKey;
-    let active = true;
-    const firstLoad = !loadedRef.current;
-    if (firstLoad) { setLoading(true); setLoadError(false); }
-    const task = InteractionManager.runAfterInteractions(() => {
-      void listJournalMedia(db).then((items) => {
-        if (!active) return;
-        loadedRef.current = true;
-        setMedia(items);
-        setLoadError(false);
-        setLoading(false);
-      }).catch(() => {
-        if (active && firstLoad) { setLoadError(true); setLoading(false); }
-      });
-    });
-    return () => { active = false; task.cancel(); };
-  }, [db, mediaRevision, reloadKey]));
-
   const filtered = useMemo(() => filterLibraryMedia(media, filter), [filter, media]);
   const rows = useMemo(() => buildMediaLibraryRows(filtered), [filtered]);
   const months = useMemo(() => listMediaMonths(rows), [rows]);
@@ -122,10 +96,10 @@ export default function MediaLibraryScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filtered, previewIndex]);
 
-  const preview = previewIndex === null ? null : filtered[previewIndex] ?? null;
+  const preview = useMediaPreview(db, previewIndex === null ? null : filtered[previewIndex] ?? null, revision);
   const previewKey = preview ? `${preview.source}:${preview.id}` : null;
   const detailMetadata = previewKey && details?.key === previewKey ? details.metadata : null;
-  const previewPosition = preview ? mediaPositionInSource(filtered, preview) : null;
+  const previewPosition = useMemo(() => preview ? mediaPositionInSource(filtered, preview) : null, [filtered, preview]);
 
   async function openDetails() {
     if (!preview) return;
@@ -202,16 +176,18 @@ export default function MediaLibraryScreen() {
         onPress={() => setFilter(item.key)} style={[styles.filter, filter === item.key && styles.filterActive]}
       ><Text style={[styles.filterText, { color: readingTheme.secondary }, filter === item.key && styles.filterTextActive]}>{item.label}</Text></Pressable>)}
     </View>
-    {loading ? <PageLoading /> : loadError ? <LoadError title="媒体暂时没有加载出来" onRetry={() => setReloadKey((value) => value + 1)} /> : rows.length ? <FlatList
+    {loading ? <PageLoading /> : loadError ? <LoadError title="媒体暂时没有加载出来" onRetry={retry} /> : rows.length ? <FlatList
       ref={(instance) => { listRef.current = instance; }} data={rows} keyExtractor={(item) => item.key} showsVerticalScrollIndicator={false}
       onScrollToIndexFailed={({ index, averageItemLength }) => { listRef.current?.scrollToOffset({ offset: Math.max(0, index * averageItemLength), animated: false }); setTimeout(() => listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0 }), 120); }}
+      onScrollBeginDrag={() => setScrolling(true)} onScrollEndDrag={() => setScrolling(false)}
+      onMomentumScrollBegin={() => setScrolling(true)} onMomentumScrollEnd={() => setScrolling(false)}
       contentContainerStyle={styles.list}
       renderItem={({ item }) => item.kind === 'header'
         ? <View style={styles.monthHeader}><Pressable accessibilityLabel={`选择月份，当前${item.label}`} hitSlop={8} onPress={() => openMonthIndex(item.key.replace('header-', ''))} style={styles.monthButton}><Text style={[styles.month, { color: readingTheme.text }]}>{item.label.replaceAll(' ', '')}</Text></Pressable><Text style={[styles.monthCount, { color: readingTheme.secondary }]}>{item.count} 项</Text></View>
         : <View style={[styles.mediaRow, { gap }]}>{item.media.map((medium) => <Pressable
           accessibilityLabel={`${formatDate(medium.occurredAt)}的${medium.mediaType === 'video' ? '视频' : '图片'}`}
           key={`${medium.source}-${medium.id}`} onPress={() => openPreview(medium)}
-        ><MediaThumbnail media={medium} allowRuntimeVideoPoster style={{ width: tileSize, height: tileSize, borderRadius: radii.sm }} /></Pressable>)}</View>}
+        ><MediaThumbnail media={medium} allowRuntimeVideoPoster={!scrolling && previewIndex === null} style={{ width: tileSize, height: tileSize, borderRadius: radii.sm }} /></Pressable>)}</View>}
       initialNumToRender={12} maxToRenderPerBatch={12} windowSize={7}
     /> : <PageState title={media.length ? '没有这类媒体' : '还没有图片或视频'} description={media.length ? '换一个筛选条件看看。' : '记录中的图片和视频会按月份出现在这里。'} />}
     <Modal visible={previewIndex !== null} animationType="fade" onRequestClose={closePreview}>
@@ -222,7 +198,7 @@ export default function MediaLibraryScreen() {
           {preview ? <View style={styles.viewerHeading}><Text style={styles.viewerDateTime}>{formatDateTime(preview.occurredAt)}</Text>{previewPosition && previewPosition.total > 1 ? <Text style={styles.viewerCount}>{previewPosition.index + 1} / {previewPosition.total}</Text> : null}</View> : null}
           <Pressable accessibilityLabel="媒体详情" onPress={() => void openDetails()} style={styles.viewerButton}><Text style={styles.infoButtonText}>i</Text></Pressable>
         </View> : null}
-        {preview && viewerChromeVisible ? <View style={[styles.viewerBottom, { paddingBottom: Math.max(insets.bottom, spacing.lg) }]}><View style={styles.viewerCaption}>{preview.source === 'followUp' ? <Text style={styles.viewerSource}>后续 · {formatDateTime(preview.attachedAt)}</Text> : null}<Text numberOfLines={3} style={styles.viewerDescription}>{preview.sourceContent || '这一刻没有写下文字'}</Text></View><Pressable accessibilityLabel="查看所属记录" onPress={() => openEntry(preview)} style={styles.openEntry}><Text style={styles.openEntryText}>查看记录</Text></Pressable></View> : null}
+        {preview && viewerChromeVisible ? <View style={[styles.viewerBottom, { paddingBottom: Math.max(insets.bottom, spacing.lg) }]}><View style={styles.viewerCaption}>{preview.source === 'followUp' ? <Text style={styles.viewerSource}>后续 · {formatDateTime(preview.attachedAt)}</Text> : null}<Text numberOfLines={3} style={styles.viewerDescription}>{preview.sourceContent === '' ? '这一刻没有写下文字' : preview.sourceContent}</Text></View><Pressable accessibilityLabel="查看所属记录" onPress={() => openEntry(preview)} style={styles.openEntry}><Text style={styles.openEntryText}>查看记录</Text></Pressable></View> : null}
       </GestureHandlerRootView>
     </Modal>
     <BottomSheet visible={detailMetadata !== null} onClose={closeDetails} backgroundColor={readingTheme.background} sheetStyle={styles.detailSheet}>

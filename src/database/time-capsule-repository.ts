@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type { JournalMediaType } from '@/domain/journal';
-import { cleanupOrphanMediaMetadata } from './media-maintenance.ts';
+import { cleanupOrphanMediaMetadata, removableMedia } from './media-maintenance.ts';
 
 export type TimeCapsuleStatus = 'locked' | 'ready' | 'opened';
 export type TimeCapsule = {
@@ -100,22 +100,26 @@ export async function listDeletedTimeCapsules(db: SQLiteDatabase, now = new Date
 }
 
 export async function restoreTimeCapsule(db: SQLiteDatabase, id: string, now = new Date()) {
-  await db.runAsync('UPDATE time_capsules SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL', now.toISOString(), id);
+  const result = await db.runAsync('UPDATE time_capsules SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL', now.toISOString(), id);
+  return result.changes > 0;
 }
 
 export async function permanentlyDeleteTimeCapsule(db: SQLiteDatabase, id: string) {
   const rows = await db.getAllAsync<{ uri: string }>(`SELECT uri FROM time_capsule_images WHERE capsule_id = ? UNION ALL SELECT paired_video_uri AS uri FROM time_capsule_images WHERE capsule_id = ? AND paired_video_uri IS NOT NULL UNION ALL SELECT thumbnail_uri AS uri FROM time_capsule_images WHERE capsule_id = ? AND thumbnail_uri IS NOT NULL`, id, id, id);
-  await db.runAsync('DELETE FROM time_capsules WHERE id = ? AND deleted_at IS NOT NULL', id);
+  const result = await db.runAsync('DELETE FROM time_capsules WHERE id = ? AND deleted_at IS NOT NULL', id);
+  if (!result.changes) return [];
   await cleanupOrphanMediaMetadata(db).catch(() => undefined);
-  return rows.map((row) => row.uri);
+  return removableMedia(db, rows);
 }
 
 export async function cleanupExpiredTimeCapsules(db: SQLiteDatabase, retentionDays = 30) {
+  if (!Number.isFinite(retentionDays) || retentionDays < 0) throw new Error('invalid retentionDays');
   const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString();
   const rows = await db.getAllAsync<{ uri: string }>(`SELECT i.uri FROM time_capsule_images i JOIN time_capsules c ON c.id = i.capsule_id WHERE c.deleted_at IS NOT NULL AND c.deleted_at < ?
     UNION ALL SELECT i.paired_video_uri AS uri FROM time_capsule_images i JOIN time_capsules c ON c.id = i.capsule_id WHERE c.deleted_at IS NOT NULL AND c.deleted_at < ? AND i.paired_video_uri IS NOT NULL
     UNION ALL SELECT i.thumbnail_uri AS uri FROM time_capsule_images i JOIN time_capsules c ON c.id = i.capsule_id WHERE c.deleted_at IS NOT NULL AND c.deleted_at < ? AND i.thumbnail_uri IS NOT NULL`, cutoff, cutoff, cutoff);
-  await db.runAsync('DELETE FROM time_capsules WHERE deleted_at IS NOT NULL AND deleted_at < ?', cutoff);
+  const result = await db.runAsync('DELETE FROM time_capsules WHERE deleted_at IS NOT NULL AND deleted_at < ?', cutoff);
+  if (!result.changes) return [];
   await cleanupOrphanMediaMetadata(db).catch(() => undefined);
-  return rows.map((row) => row.uri);
+  return removableMedia(db, rows);
 }

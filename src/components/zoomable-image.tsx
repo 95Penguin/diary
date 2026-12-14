@@ -11,7 +11,7 @@ const RUBBER_MIN_SCALE = 0.9;
 const RUBBER_MAX_SCALE = 8.8;
 const EDGE_RESISTANCE = 0.24;
 
-export function ZoomableImage({ uri, onPress }: { uri: string; onPress?: () => void }) {
+export function ZoomableImage({ uri, onPress, onError }: { uri: string; onPress?: () => void; onError?: () => void }) {
   const scale = useSharedValue(1);
   const startScale = useSharedValue(1);
   const translateX = useSharedValue(0);
@@ -124,6 +124,7 @@ export function ZoomableImage({ uri, onPress }: { uri: string; onPress?: () => v
     >
       <Image
         source={uri}
+        onError={onError}
         contentFit="contain"
         onLoad={(event) => { imageWidth.value = event.source.width; imageHeight.value = event.source.height; }}
         style={StyleSheet.absoluteFill}

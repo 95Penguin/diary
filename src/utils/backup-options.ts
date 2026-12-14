@@ -63,7 +63,12 @@ export function updateBackupOptions(db: SQLiteDatabase, patch: { includeDrafts: 
 
 export function backupIssue(error: unknown) {
   if (!(error instanceof Error)) return null;
+  const space = /^backup-space-insufficient:(\d+)$/.exec(error.message);
+  if (space) return '手机空间不足，这一步预计至少需要 ' + space[1] + ' MiB 可用空间。请清理空间后重试。';
+  if (/ENOSPC|no space left|disk full|backup-disk-full/i.test(error.message)) return '手机空间不足，请清理空间后重试。';
   switch (error.message) {
+    case 'backup-manifest-too-large': return '备份清单超过 128 MiB，已停止操作。请保留原始数据和备份文件。';
+    case 'invalid-backup': return '备份文件格式不正确或内容不完整，请检查原文件。';
     case 'backup-password-invalid': return '请使用 12 至 128 个字符的密码。';
     case 'backup-verification-failed': return '备份清单与原数据不一致，已停止备份。';
     case 'backup-password-unavailable': return '无法读取备份密码，已停止备份。请解锁设备或重新设置 ZIP 密码。';

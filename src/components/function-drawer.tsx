@@ -129,6 +129,9 @@ export function FunctionDrawer({ visible, draftCount, onClose, onNavigate }: { v
           <Pressable accessibilityRole="button" onPress={() => close('/settings' as Href)} style={({ pressed }) => [styles.item, pressed && { backgroundColor: readingTheme.surface }]}>
             <SymbolView name={{ ios: 'gearshape', android: 'settings', web: 'settings' }} size={18} tintColor={readingTheme.accent} />
             <Text style={[styles.itemText, { color: readingTheme.text }]}>我的</Text>
+            {preferences.lastBackupHealth === 'failed' && (
+              <Text numberOfLines={1} style={[styles.itemCount, { color: readingTheme.danger }]}>备份失败</Text>
+            )}
           </Pressable>
         </View>
       </Animated.View>
