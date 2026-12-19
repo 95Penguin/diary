@@ -11,6 +11,7 @@ import { mergeJournalTemplateSettings } from '../utils/journal-templates.ts';
 import { mergeRestoredTimePixelRanges, type TimePixelRange } from './time-pixel-repository.ts';
 import { normalizeTimePixelSettings } from '../utils/time-pixels.ts';
 import { readSleepBackup } from './sleep-repository.ts';
+import { cleanupTimeCapsuleReplyDrafts } from './time-capsule-repository.ts';
 import { validateEntryLinks } from '../utils/backup-entry-links.ts';
 
 export async function createJournalExport(db: SQLiteDatabase, includeDrafts = false): Promise<JournalBackup> {
@@ -355,6 +356,7 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
       if (!existing) await txn.runAsync('INSERT INTO time_capsules (id, title, content, open_at, opened_at, created_at, updated_at, deleted_at, notification_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', capsule.id, capsule.title, capsule.content, capsule.openAt, capsule.openedAt, capsule.createdAt, capsule.updatedAt, capsule.deletedAt, capsule.notificationEnabled ? 1 : 0);
       else if (capsule.updatedAt > existing.updated_at) await txn.runAsync('UPDATE time_capsules SET title = ?, content = ?, open_at = ?, opened_at = ?, updated_at = ?, deleted_at = ?, notification_enabled = ? WHERE id = ?', capsule.title, capsule.content, capsule.openAt, capsule.openedAt, capsule.updatedAt, capsule.deletedAt, capsule.notificationEnabled ? 1 : 0, capsule.id);
     }
+    if (backup.timeCapsules?.length) await cleanupTimeCapsuleReplyDrafts(txn);
     for (const reply of backup.timeCapsuleReplies ?? []) {
       const parent = await txn.getFirstAsync<{ id: string }>('SELECT id FROM time_capsules WHERE id = ?', reply.capsuleId);
       if (parent) await txn.runAsync('INSERT INTO time_capsule_replies (id, capsule_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at WHERE excluded.updated_at > time_capsule_replies.updated_at', reply.id, reply.capsuleId, reply.content, reply.createdAt, reply.updatedAt);

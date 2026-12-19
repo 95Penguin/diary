@@ -1,12 +1,14 @@
 import { LoadError, PageLoading } from '@/components/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { router, useFocusEffect, type Href } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { listTimeCapsules, type TimeCapsule, type TimeCapsuleStatus } from '@/database/time-capsule-repository';
+import { hasCapsuleDraft } from '@/database/time-capsule-draft';
+import { useTimeCapsuleRefresh } from '@/hooks/use-time-capsule-refresh';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { formatShortDateTime } from '@/utils/date';
@@ -19,28 +21,63 @@ export default function TimeCapsulesScreen() {
   const db = useSQLiteContext();
   const { readingTheme } = useAppPreferences();
   const [capsules, setCapsules] = useState<TimeCapsule[]>([]);
+  const [hasDraft, setHasDraft] = useState(false);
   const [tab, setTab] = useState<TimeCapsuleStatus>('locked');
   const [loading, setLoading] = useState(true);
   const [loadedAt, setLoadedAt] = useState('');
   const [error, setError] = useState(false);
+  const generation = useRef(0);
   const load = useCallback(async (showLoading = false) => {
+    const request = ++generation.current;
     if (showLoading) setLoading(true);
-    try { setCapsules(await listTimeCapsules(db)); setLoadedAt(new Date().toISOString()); setError(false); }
-    catch { setError(true); }
-    finally { setLoading(false); }
+    try {
+      const [next, draft] = await Promise.all([listTimeCapsules(db), hasCapsuleDraft(db)]);
+      if (request !== generation.current) return;
+      setCapsules(next);
+      setHasDraft(draft);
+      setLoadedAt(new Date().toISOString());
+      setError(false);
+    } catch {
+      if (request === generation.current) setError(true);
+    } finally {
+      if (request === generation.current) setLoading(false);
+    }
   }, [db]);
-  useFocusEffect(useCallback(() => {
-    void load(true);
-    const timer = setInterval(() => { void load(); }, 30_000);
-    return () => clearInterval(timer);
-  }, [load]));
+  // The repository returns unopened capsules ordered by their agreed opening time.
+  useTimeCapsuleRefresh(capsules.find(item => item.status === 'locked')?.openAt, load);
   const visible = useMemo(() => capsules.filter((item) => item.status === tab), [capsules, tab]);
   const counts = useMemo(() => new Map(TABS.map((item) => [item.value, capsules.filter((capsule) => capsule.status === item.value).length])), [capsules]);
+  const ready = counts.get('ready') ?? 0;
 
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <PageHeader title="时间胶囊" action={{ label: '＋ 写一枚', accessibilityLabel: '写一枚时间胶囊', onPress: () => router.push('/time-capsule-compose' as Href) }} />
+    <PageHeader title="时间胶囊" action={{
+      label: hasDraft ? '继续写' : '＋ 写一枚', accessibilityLabel: hasDraft ? '继续编写时间胶囊' : '写一枚时间胶囊',
+      onPress: () => router.push('/time-capsule-compose' as Href),
+    }} />
     <View style={[styles.tabs, { backgroundColor: readingTheme.surface }]}>{TABS.map((item) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === item.value }} key={item.value} onPress={() => setTab(item.value)} style={[styles.tab, tab === item.value && styles.tabActive]}><Text style={[styles.tabText, { color: readingTheme.secondary }, tab === item.value && styles.tabTextActive]}>{item.label}{counts.get(item.value) ? ` ${counts.get(item.value)}` : ''}</Text></Pressable>)}</View>
-    {loading ? <PageLoading /> : error ? <LoadError title="时间胶囊读取失败" onRetry={() => void load(true)} /> : <FlatList data={visible} keyExtractor={(item) => item.id} contentContainerStyle={[styles.list, !visible.length && styles.emptyList]} showsVerticalScrollIndicator={false} renderItem={({ item }) => <CapsuleCard capsule={item} loadedAt={loadedAt} />} ListEmptyComponent={<View style={styles.empty}><Text style={[styles.emptyTitle, { color: readingTheme.text }]}>{tab === 'locked' ? '还没有等待未来的胶囊' : tab === 'ready' ? '暂时没有可以开启的胶囊' : '还没有开启过胶囊'}</Text><Text style={[styles.emptyText, { color: readingTheme.secondary }]}>{tab === 'locked' ? '给未来的自己留下一些话吧。' : tab === 'ready' ? '到了约定时间，它会安静地出现在这里。' : '开启过的内容会永久保存在这里。'}</Text>{tab === 'locked' ? <Pressable onPress={() => router.push('/time-capsule-compose' as Href)} style={styles.emptyButton}><Text style={styles.emptyButtonText}>写第一枚胶囊</Text></Pressable> : null}</View>} />}
+    {loading ? <PageLoading /> : error ? <LoadError title="时间胶囊读取失败" onRetry={() => void load(true)} /> :
+      <FlatList data={visible} keyExtractor={(item) => item.id}
+        contentContainerStyle={[styles.list, !visible.length && styles.emptyList]} showsVerticalScrollIndicator={false}
+        renderItem={({ item }) => <CapsuleCard capsule={item} loadedAt={loadedAt} />}
+        ListEmptyComponent={<View style={styles.empty}>
+          {tab === 'locked' && ready > 0 ? <>
+            <Text style={[styles.emptyTitle, { color: readingTheme.text }]}>有 {ready} 枚胶囊可以开启了</Text>
+            <Pressable accessibilityRole="button" onPress={() => setTab('ready')} style={styles.emptyButton}>
+              <Text style={styles.emptyButtonText}>查看到期胶囊</Text>
+            </Pressable>
+          </> : <>
+            <Text style={[styles.emptyTitle, { color: readingTheme.text }]}>
+              {tab === 'locked' ? '还没有等待未来的胶囊' : tab === 'ready' ? '暂时没有可以开启的胶囊' : '还没有开启过胶囊'}
+            </Text>
+            <Text style={[styles.emptyText, { color: readingTheme.secondary }]}>
+              {tab === 'locked' ? '给未来的自己留下一些话吧。' : tab === 'ready' ? '到了约定时间，它会安静地出现在这里。' : '开启过的内容会保存在这里。'}
+            </Text>
+            {tab === 'locked' && <Pressable accessibilityRole="button" onPress={() => router.push('/time-capsule-compose' as Href)} style={styles.emptyButton}>
+              <Text style={styles.emptyButtonText}>{hasDraft ? '继续写草稿' : capsules.length ? '写一枚胶囊' : '写第一枚胶囊'}</Text>
+            </Pressable>}
+          </>}
+        </View>}
+      />}
   </SafeAreaView>;
 }
 

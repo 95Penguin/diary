@@ -1,5 +1,5 @@
 import type { StatisticsPeriod, StatisticsRange, StatisticsSnapshot, StatisticsTrendItem } from '../database/statistics-repository';
-import { parseEntryDateRange } from './entry-time-range.ts';
+import { localDateKey, parseEntryDateRange } from './entry-time-range.ts';
 
 export function initialReviewYear(value: unknown, year: number) {
   if (typeof value !== 'string' || !/^[1-9]\d{3}$/.test(value)) return year;
@@ -21,6 +21,30 @@ export function rangeDays(range: StatisticsRange) {
 
 export function monthDay(key: string) {
   return Number(key.slice(5, 7)) + '月' + Number(key.slice(8, 10)) + '日';
+}
+
+// The chart keeps the complete week/month. Selection stops at the query cutoff.
+export function reviewDays(current: Pick<StatisticsSnapshot, 'range' | 'trend'>, selected: string | null) {
+  const last = localDateKey(rangeDays(current.range).end);
+  const days = current.trend.filter(day => day.key <= last);
+  const active = days.find(day => day.key === selected) ??
+    days.filter(day => day.entries > 0 || day.followUps > 0).at(-1) ?? days.at(-1);
+  return { last, active };
+}
+
+export function comparisonLabels({ current, previous }: { current: StatisticsSnapshot; previous: StatisticsSnapshot }) {
+  const { end } = rangeDays(current.range);
+  if (current.period === 'year') {
+    return {
+      title: end.getMonth() < 11 || end.getDate() < 31 ? '与去年同期相比' : '与上一年相比',
+      current: String(end.getFullYear()), previous: String(end.getFullYear() - 1),
+    };
+  }
+  const week = current.period === 'week';
+  const partial = [current, previous].some(snapshot =>
+    (snapshot.trend.at(-1)?.key ?? '') > localDateKey(rangeDays(snapshot.range).end));
+  const prior = week ? '上周' : '上月';
+  return { title: '与' + prior + (partial ? '同期' : '') + '相比', current: week ? '本周' : '本月', previous: prior };
 }
 
 export function reviewMonths(current: Pick<StatisticsSnapshot, 'range' | 'trend'>) {

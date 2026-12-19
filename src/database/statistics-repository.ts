@@ -223,8 +223,8 @@ async function getSnapshot(
   ]);
 
   // One row per local day feeds counts, the heatmap, busiest day and trend.
-  // Fill the whole calendar even when the current year ends at today's cutoff.
-  const calendar = period === 'year' ? getStatisticsRange('year', new Date(range.start)) : range;
+  // Preserve the calendar axis even when the query stops at today's cutoff.
+  const calendar = getStatisticsRange(period, new Date(range.start));
   const trend = getTrendKeys(period, calendar).map(key => ({ key, entries: 0, media: 0, followUps: 0 }));
   const buckets = new Map(trend.map(item => [item.key, item]));
   const totals: StatisticsTotals = {

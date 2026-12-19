@@ -5,17 +5,20 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { viewRecords } from '@/components/annual/record-search';
 import { MediaThumbnail } from '@/components/media-view';
 import { SectionTitle } from '@/components/ui/settings';
+import type { PeriodMoment } from '@/database/period-moments';
 import type { AnnualMonthMoment, AnnualReviewMoment, StatisticsSnapshot } from '@/database/statistics-repository';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { radii, spacing } from '@/theme/tokens';
-import { dateKey } from '@/utils/date';
+import { dateKey, formatTime } from '@/utils/date';
 import { monthDay, reviewMonthIndex, reviewMonths } from '@/utils/summary-period';
 
-function Moment({ item }: { item: AnnualMonthMoment | AnnualReviewMoment }) {
+export function Moment({ item }: { item: AnnualMonthMoment | AnnualReviewMoment | PeriodMoment }) {
   const { readingTheme: theme, readingBodyStyle, readingFontFamily, fontScale } = useAppPreferences();
   const thumbnail = 'thumbnail' in item && item.thumbnail;
-  const title = 'label' in item ? item.label : item.favorite ? '我的收藏' : '本月一刻';
-  const details = [monthDay(dateKey(item.occurredAt)), 'characters' in item && item.characters + ' 字',
+  const daily = 'kind' in item;
+  const title = 'label' in item ? item.label : item.favorite ? '我的收藏'
+    : daily ? item.kind === 'followUp' ? '后续' : '日记' : '本月一刻';
+  const details = [daily ? formatTime(item.occurredAt) : monthDay(dateKey(item.occurredAt)), 'characters' in item && item.characters + ' 字',
     item.media > 0 && item.media + ' 个媒体'].filter(Boolean).join(' · ');
   return <Pressable accessibilityRole="button" accessibilityHint="打开日记原文"
     onPress={() => router.push({ pathname: '/entry/[id]', params: { id: item.id } })}
@@ -28,7 +31,7 @@ function Moment({ item }: { item: AnnualMonthMoment | AnnualReviewMoment }) {
       <Text numberOfLines={3} style={[styles.excerpt, {
         color: readingBodyStyle.color, fontSize: 14 * fontScale, fontFamily: readingFontFamily,
         lineHeight: 22 * fontScale * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing,
-      }]}>{item.content.trim() || '查看这一天的影像'}</Text>
+      }]}>{item.content.trim() || (daily && item.kind === 'followUp' ? '查看这条后续' : '查看这一天的影像')}</Text>
     </View>
     {thumbnail && <MediaThumbnail key={thumbnail.uri} media={thumbnail} style={styles.thumbnail} />}
     <Text style={[styles.arrow, { color: theme.secondary }]}>›</Text>

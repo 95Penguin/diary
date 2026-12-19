@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { clusterFootprintPlaces, groupFootprintPlaces, groupFootprintRegions, initialFootprintCamera, summarizeFootprintPlace } from '../src/utils/footprint.ts';
+import { clusterFootprintPlaces, footprintRangeLabel, isValidFootprintRange, groupFootprintPlaces, groupFootprintRegions, initialFootprintCamera, summarizeFootprintPlace } from '../src/utils/footprint.ts';
 
 test('footprint groups repeated visits and keeps recent entries first', () => {
   const places = groupFootprintPlaces([
@@ -54,4 +54,32 @@ test('footprint place summary counts visits and distinct local dates', () => {
     firstVisitedAt: '2026-07-01T01:00:00.000Z',
     lastVisitedAt: '2026-07-02T01:00:00.000Z',
   });
+});
+
+test('footprints use local calendar days and chronological order for timestamps with different offsets', () => {
+  const early = new Date(2026, 0, 1, 0, 30);
+  const late = new Date(2026, 0, 1, 23, 30);
+  const plus14 = new Date(early.getTime() + 14 * 3600000).toISOString().slice(0, -1) + '+14:00';
+  const minus12 = new Date(late.getTime() - 12 * 3600000).toISOString().slice(0, -1) + '-12:00';
+  const [place] = groupFootprintPlaces([plus14, minus12, early.toISOString(), late.toISOString()].map(occurredAt => ({
+    occurredAt, locationName: '湖畔', latitude: 30, longitude: 120,
+  })));
+  const stats = summarizeFootprintPlace(place);
+  assert.equal(stats.visitDays, 1);
+  assert.equal(Date.parse(place.entries[0].occurredAt), late.getTime());
+  assert.equal(Date.parse(stats.firstVisitedAt), early.getTime());
+  assert.equal(Date.parse(stats.lastVisitedAt), late.getTime());
+  place.entries.push({ occurredAt: new Date(2026, 0, 2, 0, 0).toISOString() });
+  assert.equal(summarizeFootprintPlace(place).visitDays, 2);
+});
+
+test('footprint ranges reject impossible or reversed dates and show years across New Year', () => {
+  const today = new Date(2026, 3);
+  assert.equal(isValidFootprintRange('2024-02-29', '2024-02-29'), true);
+  assert.equal(isValidFootprintRange('2026-02-29', '2026-03-01'), false);
+  assert.equal(isValidFootprintRange('2026-03-01', '2026-04-31'), false);
+  assert.equal(isValidFootprintRange('2026-01-01', '2025-12-31'), false);
+  assert.equal(footprintRangeLabel({ start: '2025-12-31', end: '2026-01-01' }, today), '2025.12.31—2026.01.01');
+  assert.equal(footprintRangeLabel({ start: '2025-01-01', end: '2025-06-15' }, today), '2025.01.01—06.15');
+  assert.equal(footprintRangeLabel({ start: '2026-01-01', end: '2026-06-15' }, today), '01.01—06.15');
 });

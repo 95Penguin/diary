@@ -1,5 +1,5 @@
-import { useCallback, useState } from 'react';
-import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
+import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 
 import { showAppDialog } from '@/components/app-dialog-host';
@@ -9,30 +9,38 @@ import {
   deleteTimeCapsuleReply,
   getTimeCapsule,
   openTimeCapsule,
-  setTimeCapsuleNotification,
   type TimeCapsule,
 } from '@/database/time-capsule-repository';
-import { cancelTimeCapsuleNotification, scheduleTimeCapsuleNotification } from '@/utils/time-capsule-notifications';
+import { cancelTimeCapsuleNotification, checkTimeCapsuleReminder, toggleTimeCapsuleNotification } from '@/utils/time-capsule-notifications';
+import { useTimeCapsuleRefresh } from './use-time-capsule-refresh';
 
 export function useTimeCapsuleDetail(id: string) {
   const db = useSQLiteContext();
   const [capsule, setCapsule] = useState<TimeCapsule | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const generation = useRef(0);
+  const toggling = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    const request = ++generation.current;
     try {
-      setCapsule(await getTimeCapsule(db, id));
+      const next = await getTimeCapsule(db, id);
+      if (request !== generation.current) return;
+      if (next?.status === 'locked' && next.notificationEnabled) {
+        next.notificationEnabled = await checkTimeCapsuleReminder(db, id) === 'enabled';
+      }
+      if (request !== generation.current) return;
+      setCapsule(next);
       setLoadError(false);
     } catch {
-      setLoadError(true);
+      if (request === generation.current) setLoadError(true);
     } finally {
-      setLoading(false);
+      if (request === generation.current) setLoading(false);
     }
   }, [db, id]);
 
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useTimeCapsuleRefresh(capsule?.status === 'locked' ? capsule.openAt : undefined, load);
 
   async function openCapsule() {
     const decision = await showAppDialog({
@@ -43,6 +51,7 @@ export function useTimeCapsuleDetail(id: string) {
     if (decision !== 'open') return;
     try {
       if (!await openTimeCapsule(db, id)) {
+        await load();
         await showAppDialog({ title: '还不能开启', message: '这枚胶囊还没有到约定时间。' });
         return;
       }
@@ -70,19 +79,20 @@ export function useTimeCapsuleDetail(id: string) {
   }
 
   async function toggleReminder() {
-    if (!capsule || capsule.status !== 'locked') return;
+    if (!capsule || capsule.status !== 'locked' || toggling.current) return;
+    toggling.current = true;
     try {
-      if (capsule.notificationEnabled) {
-        await cancelTimeCapsuleNotification(capsule.id);
-        await setTimeCapsuleNotification(db, capsule.id, false);
-      } else if (await scheduleTimeCapsuleNotification(capsule)) {
-        await setTimeCapsuleNotification(db, capsule.id, true);
-      } else {
-        await showAppDialog({ title: '没有通知权限', message: '请在手机设置中允许拾时发送通知。胶囊本身仍会正常到期。' });
+      const success = await toggleTimeCapsuleNotification(db, capsule, !capsule.notificationEnabled);
+      if (!success && Date.parse(capsule.openAt) > Date.now()) {
+        await showAppDialog({ title: '到期提醒未开启', message: '请在系统设置中允许拾时发送时间胶囊通知。胶囊仍会正常到期。' });
       }
-      await load();
     } catch {
-      await showAppDialog({ title: '提醒设置失败', message: '提醒状态没有改变，请稍后再试。' });
+      if (Date.parse(capsule.openAt) > Date.now()) {
+        await showAppDialog({ title: '提醒设置失败', message: '请稍后再试。胶囊仍会正常到期。' });
+      }
+    } finally {
+      await load();
+      toggling.current = false;
     }
   }
 
@@ -113,5 +123,9 @@ export function useTimeCapsuleDetail(id: string) {
     }
   }
 
-  return { capsule, loading, loadError, reload: load, openCapsule, removeCapsule, toggleReminder, submitReply, removeReply };
+  const stale = capsule !== null && capsule.id !== id;
+  return {
+    capsule: stale ? null : capsule, loading: loading || (stale && !loadError), loadError,
+    reload: load, openCapsule, removeCapsule, toggleReminder, submitReply, removeReply,
+  };
 }

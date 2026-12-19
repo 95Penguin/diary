@@ -1,533 +1,168 @@
-import { LoadError, PageLoading } from '@/components/empty-state';
-import { PageHeader } from '@/components/ui/page-header';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, InteractionManager, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Modal } from '@/components/ui/modal';
-import * as Location from 'expo-location';
-import { Circle, MapType, MapView, Marker, type MapViewRef } from 'expo-gaode-map';
-import { router, useFocusEffect, type Href } from 'expo-router';
+import { router, useLocalSearchParams, type Href } from 'expo-router';
+import { SymbolView } from 'expo-symbols';
+import { useMemo, useRef, useState } from 'react';
+import { FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useSQLiteContext } from 'expo-sqlite';
 
-import { AppDialog } from '@/components/app-dialog';
-import { BottomSheet } from '@/components/ui/bottom-sheet';
-import { ButtonLabel, PrimaryButton, SecondaryButton } from '@/components/ui/buttons';
+import { EmptyState, LoadError, PageLoading, PageState } from '@/components/empty-state';
+import { FootprintMap } from '@/components/footprint/map';
+import { PendingLocations } from '@/components/footprint/pending';
+import { PlaceRow } from '@/components/footprint/place-row';
+import { FootprintTimeSheet } from '@/components/footprint/time-sheet';
 import { GaodeMapPrivacyGate } from '@/components/gaode-map-privacy-gate';
-import { applyCoordinatesToLocations, getFootprintViewPreferences, listFootprintEntries, listLocationDuplicateSuggestions, listLocationMapPreferences, saveFootprintViewPreferences, type LocationMapPreference } from '@/database/journal-repository';
-import type { FootprintEntry, PendingFootprintEntry, PendingLocationGroup } from '@/domain/journal';
+import { FilterStrip } from '@/components/ui/filter-strip';
+import { PageHeader } from '@/components/ui/page-header';
+import { SettingRow } from '@/components/ui/settings';
+import type { FootprintViewPreferences } from '@/database/journal-repository';
+import { useFootprints } from '@/hooks/use-footprints';
+import { useLocalDay } from '@/hooks/use-local-day';
 import { useAppPreferences } from '@/preferences/app-preferences';
-import { colors, fonts, radii, spacing } from '@/theme/tokens';
-import { clusterFootprintPlaces, groupFootprintPlaces, initialFootprintCamera, type FootprintCluster } from '@/utils/footprint';
-import { applyLocationPrivacy, type CoordinatePrivacyChoice } from '@/utils/location-privacy';
+import { radii, spacing } from '@/theme/tokens';
 import { wgs84ToGcj02 } from '@/utils/china-coordinates';
-import { useJournalDataRevision } from '@/hooks/use-journal-data-revision';
-
-function shortDate(value: string) {
-  return new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' }).format(new Date(value));
-}
-
-function localDateKey(value: string) {
-  const date = new Date(value);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
-const REGION_DOUBLE_PRESS_MS = 320;
-const REGION_DOUBLE_PRESS_ZOOM_STEP = 3;
-const MAP_MAX_ZOOM = 17;
+import { parseLocalDateKey } from '@/utils/entry-time-range';
+import { FOOTPRINT_CATEGORIES, type FootprintPlace } from '@/utils/footprint';
+import { footprintTimeLabel, footprintTimeRange, type FootprintTime } from '@/utils/footprint-time';
+import { footprintLocationParams, footprintStats, mappedPlaces, matchingPlaces, sortedPlaces, type MappedPlace } from '@/utils/footprint-view';
 
 export default function FootprintMapScreen() {
-  const db = useSQLiteContext();
-  const { preferences, readingTheme, readingBodyStyle, readingFontFamily } = useAppPreferences();
-  const mapRef = useRef<MapViewRef>(null);
-  const skipInitialFitRef = useRef(false);
-  const lastRegionPressRef = useRef<{ id: string; at: number } | null>(null);
-  const loadedRef = useRef(false);
-  const loadRequestRef = useRef(0);
-  const [entries, setEntries] = useState<FootprintEntry[]>([]);
-  const [missingCoordinates, setMissingCoordinates] = useState(0);
-  const [pendingEntries, setPendingEntries] = useState<PendingFootprintEntry[]>([]);
-  const [pendingGroups, setPendingGroups] = useState<PendingLocationGroup[]>([]);
-  const [backfilling, setBackfilling] = useState(false);
-  const [pendingVisible, setPendingVisible] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [selectedYear, setSelectedYear] = useState<number | null>(null);
-  const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
-  const [customRange, setCustomRange] = useState<{ start: string; end: string } | null>(null);
-  const [rangePickerVisible, setRangePickerVisible] = useState(false);
-  const [rangeEditorVisible, setRangeEditorVisible] = useState(false);
-  const [rangeStart, setRangeStart] = useState('');
-  const [rangeEnd, setRangeEnd] = useState('');
-  const [selectedRegion, setSelectedRegion] = useState<FootprintCluster | null>(null);
-  const [mapReady, setMapReady] = useState(false);
-  const [mapTimedOut, setMapTimedOut] = useState(false);
-  const [mapAttempt, setMapAttempt] = useState(0);
-  const [viewMode, setViewMode] = useState<'map' | 'list'>('map');
-  const [placeSearch, setPlaceSearch] = useState('');
-  const [placeSort, setPlaceSort] = useState<'recent' | 'visits'>('recent');
-  const [locationPreferences, setLocationPreferences] = useState<Record<string, LocationMapPreference>>({});
-  const [duplicateCount, setDuplicateCount] = useState(0);
-  const [viewPreferencesLoaded, setViewPreferencesLoaded] = useState(false);
-  const [mapCamera, setMapCamera] = useState<{ latitude: number; longitude: number; zoom: number } | null>(null);
-  const [notice, setNotice] = useState<{ title: string; message: string } | null>(null);
-  const [backfillConfirmationVisible, setBackfillConfirmationVisible] = useState(false);
-  const [backfillPrivacyVisible, setBackfillPrivacyVisible] = useState(false);
-  const footprintRevision = useJournalDataRevision(['entries', 'metadata']);
+  const { readingTheme: theme } = useAppPreferences();
+  const fromHealth = useLocalSearchParams<{ pending?: string }>().pending === '1';
+  const { data, view, update, busy, setBusy, failed, retry, duplicateCount } = useFootprints(fromHealth);
+  const todayKey = useLocalDay();
+  const today = useMemo(() => parseLocalDateKey(todayKey)!, [todayKey]);
+  const [time, setTime] = useState<FootprintTime>({ kind: 'all' });
+  const [pickingTime, setPickingTime] = useState(false);
+  const [query, setQuery] = useState('');
+  const [focusedId, setFocusedId] = useState<string>();
+  const [temporaryCamera, setTemporaryCamera] = useState<FootprintViewPreferences['camera']>(null);
+  const list = useRef<FlatList<MappedPlace>>(null);
 
-  const load = useCallback(async () => {
-    void footprintRevision;
-    const currentRequest = ++loadRequestRef.current;
-    const firstLoad = !loadedRef.current;
-    if (firstLoad) setLoading(true);
-    setLoadError(false);
-    try {
-      const [result, preferences, viewPreferences] = await Promise.all([
-        listFootprintEntries(db), listLocationMapPreferences(db), getFootprintViewPreferences(db),
-      ]);
-      if (currentRequest !== loadRequestRef.current) return;
-      setEntries(result.entries); setMissingCoordinates(result.missingCoordinates); setPendingEntries(result.pendingEntries); setPendingGroups(result.pendingGroups); setLocationPreferences(preferences);
-      setSelectedRegion(null);
-      if (firstLoad) {
-        setPlaceSort(viewPreferences.sort);
-        setViewMode(viewPreferences.viewMode);
-        setMapCamera(viewPreferences.camera);
-        skipInitialFitRef.current = Boolean(viewPreferences.camera);
-        setViewPreferencesLoaded(true);
-      }
-      loadedRef.current = true;
-    } catch { if (currentRequest === loadRequestRef.current && !loadedRef.current) setLoadError(true); }
-    finally { if (currentRequest === loadRequestRef.current) setLoading(false); }
-  }, [db, footprintRevision]);
-  useFocusEffect(useCallback(() => { if (!backfilling) void load(); }, [backfilling, load]));
-  useFocusEffect(useCallback(() => {
-    void footprintRevision;
-    if (backfilling) return undefined;
-    let active = true;
-    const task = InteractionManager.runAfterInteractions(() => {
-      void listLocationDuplicateSuggestions(db).then((items) => { if (active) setDuplicateCount(items.length); }).catch(() => undefined);
-    });
-    return () => { active = false; task.cancel(); };
-  }, [backfilling, db, footprintRevision]));
+  const range = useMemo(() => footprintTimeRange(time), [time]);
+  const all = useMemo(() => data ? mappedPlaces(data.entries, data.preferences, range) : [], [data, range]);
+  const places = useMemo(() => matchingPlaces(all, query, !!view?.favoriteOnly, view?.category ?? null),
+    [all, query, view?.favoriteOnly, view?.category]);
+  const rows = useMemo(() => sortedPlaces(places, view?.sort ?? 'recent'), [places, view?.sort]);
+  const stats = useMemo(() => footprintStats(places), [places]);
+  const categories = useMemo(() => FOOTPRINT_CATEGORIES.filter(value =>
+    value === view?.category || all.some(place => place.category === value)), [all, view?.category]);
 
-  useEffect(() => {
-    if (!viewPreferencesLoaded) return;
-    const timer = setTimeout(() => void saveFootprintViewPreferences(db, {
-      viewMode,
-      sort: placeSort,
-      favoriteOnly: false,
-      category: null,
-      camera: mapCamera,
-    }), 250);
-    return () => clearTimeout(timer);
-  }, [db, mapCamera, placeSort, viewMode, viewPreferencesLoaded]);
+  if (failed || !data || !view) return <SafeAreaView style={[styles.page, { backgroundColor: theme.background }]}>
+    <PageHeader title="足迹地图" />
+    {failed ? <LoadError title="足迹暂时没有加载出来" onRetry={retry} /> : <PageLoading />}
+  </SafeAreaView>;
 
-  const visibleEntries = useMemo(() => entries.filter((entry) => {
-    const key = localDateKey(entry.occurredAt);
-    if (customRange) return key >= customRange.start && key <= customRange.end;
-    if (selectedMonth) return key.startsWith(selectedMonth);
-    return selectedYear === null || new Date(entry.occurredAt).getFullYear() === selectedYear;
-  }), [customRange, entries, selectedMonth, selectedYear]);
-  const places = useMemo(() => groupFootprintPlaces(visibleEntries), [visibleEntries]);
-  const regions = useMemo(() => clusterFootprintPlaces(places, mapCamera?.zoom ?? initialFootprintCamera(places).zoom), [mapCamera?.zoom, places]);
-  const listPlaces = useMemo(() => places
-    .filter((place) => !placeSearch.trim() || place.name.toLocaleLowerCase().includes(placeSearch.trim().toLocaleLowerCase()))
-    .sort((a, b) => placeSort === 'visits'
-      ? b.entries.length - a.entries.length
-      : b.entries[0].occurredAt.localeCompare(a.entries[0].occurredAt)), [placeSearch, placeSort, places]);
-  const initialCamera = useMemo(() => initialFootprintCamera(places), [places]);
-  const amapCamera = useMemo(
-    () => ({ ...wgs84ToGcj02({ latitude: initialCamera.latitude, longitude: initialCamera.longitude }), zoom: initialCamera.zoom }),
-    [initialCamera],
-  );
-  const displayedCamera = mapCamera ?? amapCamera;
-  const rangeLabel = useMemo(() => {
-    if (customRange) return `${customRange.start.slice(5).replace('-', '.')}—${customRange.end.slice(5).replace('-', '.')}`;
-    if (selectedMonth) return `${Number(selectedMonth.slice(5))} 月`;
-    if (selectedYear) return `${selectedYear} 年`;
-    return '全部时间';
-  }, [customRange, selectedMonth, selectedYear]);
-  const selectedRegionEntries = useMemo(() => selectedRegion
-    ? selectedRegion.places.flatMap((place) => place.entries).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
-    : [], [selectedRegion]);
-  useEffect(() => {
-    if (mapReady || !places.length) return;
-    const timer = setTimeout(() => setMapTimedOut(true), 10000);
-    return () => clearTimeout(timer);
-  }, [mapAttempt, mapReady, places.length]);
-
-  const fitVisiblePlaces = useCallback(async (duration = 450) => {
-    if (!mapRef.current || !places.length) return;
-    const points = places.map((place) => wgs84ToGcj02({ latitude: place.latitude, longitude: place.longitude }));
-    try {
-      await mapRef.current.fitToCoordinates(points, {
-        duration,
-        paddingFactor: 0.14,
-        paddingPx: 36,
-        minZoom: 3,
-        maxZoom: 14,
-        singlePointZoom: 14,
-      });
-    } catch {
-      await mapRef.current.moveCamera({
-        target: { latitude: amapCamera.latitude, longitude: amapCamera.longitude },
-        zoom: places.length === 1 ? 14 : initialCamera.zoom,
-      }, duration);
-    }
-  }, [amapCamera.latitude, amapCamera.longitude, initialCamera.zoom, places]);
-
-  useEffect(() => {
-    if (!mapReady) return;
-    if (skipInitialFitRef.current) {
-      skipInitialFitRef.current = false;
-      return;
-    }
-    void fitVisiblePlaces();
-  }, [fitVisiblePlaces, mapReady]);
-
-  function chooseYear(year: number | null) {
-    setSelectedYear(year);
-    setSelectedMonth(null);
-    setCustomRange(null);
-    setSelectedRegion(null);
-    setRangePickerVisible(false);
+  const isList = view.viewMode === 'list';
+  const temporary = Boolean(range || query.trim());
+  const filtered = temporary || view.favoriteOnly || !!view.category;
+  const dayLabel = footprintTimeLabel(time, today);
+  const pending = data.missingCoordinates > 0;
+  const showList = () => { Keyboard.dismiss(); update({ viewMode: 'list' }); };
+  function resetFocus() {
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+    setFocusedId(undefined);
+    setTemporaryCamera(null);
+  }
+  function filter(change: Partial<FootprintViewPreferences>) {
+    resetFocus();
+    update({ ...change, camera: null });
+  }
+  function clearAll() {
+    Keyboard.dismiss();
+    setQuery('');
+    setTime({ kind: 'all' });
+    filter({ favoriteOnly: false, category: null });
+  }
+  function open(place: FootprintPlace) {
+    router.push({ pathname: '/location/[name]', params: footprintLocationParams(place, range) } as Href);
+  }
+  function locate(place: MappedPlace) {
+    Keyboard.dismiss();
+    setFocusedId(place.id);
+    const camera = { ...wgs84ToGcj02({ latitude: place.latitude, longitude: place.longitude }), zoom: 16 };
+    if (temporary) setTemporaryCamera(camera);
+    update({ viewMode: 'map', ...(!temporary && { camera }) });
   }
 
-  function chooseMonth(month: string) {
-    setSelectedYear(null);
-    setSelectedMonth(month);
-    setCustomRange(null);
-    setSelectedRegion(null);
-    setRangePickerVisible(false);
-  }
+  const empty = filtered ? {
+    title: '没有符合条件的地点',
+    description: view.favoriteOnly && !all.some(place => place.favorite) && !temporary
+      ? '在地点详情里点收藏，就能在这里找到它。' : '可以更换时间、地点名称或分类。',
+    action: { label: '清除筛选', onPress: clearAll },
+  } : {
+    title: '还没有点亮的地点',
+    description: pending ? '有些日记保存了地点名称，补上坐标就能在地图上看到。' : '写日记时选择地点并保存坐标，就能在这里回看足迹。',
+    action: pending && !isList ? { label: '查看待补点日记', onPress: showList } : undefined,
+  };
 
-  function applyCustomRange() {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(rangeStart) || !/^\d{4}-\d{2}-\d{2}$/.test(rangeEnd) || rangeStart > rangeEnd) {
-      setNotice({ title: '日期范围不正确', message: '请输入 YYYY-MM-DD，并确保结束日期不早于开始日期。' });
-      return;
-    }
-    setCustomRange({ start: rangeStart, end: rangeEnd });
-    setSelectedMonth(null);
-    setSelectedYear(null);
-    setSelectedRegion(null);
-    setRangeEditorVisible(false);
-  }
-
-  function resetCamera() {
-    void fitVisiblePlaces();
-  }
-
-  function retryMap() {
-    setMapReady(false);
-    setMapTimedOut(false);
-    setMapAttempt((value) => value + 1);
-  }
-
-  async function pressRegion(regionId: string, pressedAt: number) {
-    const region = regions.find((item) => item.id === regionId);
-    if (!region) return;
-    setSelectedRegion(region);
-    const previous = lastRegionPressRef.current;
-    lastRegionPressRef.current = { id: regionId, at: pressedAt };
-    if (previous?.id !== regionId || pressedAt - previous.at > REGION_DOUBLE_PRESS_MS) return;
-    lastRegionPressRef.current = null;
-    try {
-      const camera = await mapRef.current?.getCameraPosition();
-      if (!camera || !mapRef.current) return;
-      await mapRef.current.moveCamera({
-        target: wgs84ToGcj02({ latitude: region.latitude, longitude: region.longitude }),
-        zoom: Math.min(MAP_MAX_ZOOM, (camera.zoom ?? initialCamera.zoom) + REGION_DOUBLE_PRESS_ZOOM_STEP),
-      }, 320);
-    } catch {
-      // A failed camera animation must not affect selecting and reading the place.
-    }
-  }
-
-  async function backfillPendingLocations(privacyOverride?: CoordinatePrivacyChoice) {
-    if (backfilling || !pendingGroups.length) return;
-    if (preferences.locationPrivacyMode === 'nameOnly') {
-      setNotice({ title: '当前只保存地点名', message: '请先在“地点隐私与体检”中选择精确或模糊坐标，再为旧记录补点。' });
-      return;
-    }
-    if (preferences.locationPrivacyMode === 'ask' && !privacyOverride) {
-      setBackfillPrivacyVisible(true);
-      return;
-    }
-    setBackfilling(true);
-    try {
-      const privacyChoice: CoordinatePrivacyChoice = privacyOverride ?? 'precise';
-      let permission = await Location.getForegroundPermissionsAsync();
-      if (!permission.granted && permission.canAskAgain) permission = await Location.requestForegroundPermissionsAsync();
-      if (!permission.granted) {
-        setNotice({ title: '需要位置权限', message: 'Android 地址搜索需要位置权限。也可以逐条打开记录，在地图上手动选点。' });
-        return;
-      }
-      let completed = 0;
-      const failed: string[] = [];
-      const coordinateUpdates: { locationName: string; latitude: number; longitude: number }[] = [];
-      for (const group of pendingGroups) {
-        try {
-          const result = (await Location.geocodeAsync(group.locationName))[0];
-          if (!result) failed.push(group.locationName);
-          else {
-            const privateCoordinates = applyLocationPrivacy(
-              result.latitude, result.longitude, preferences.locationPrivacyMode, privacyChoice,
-            );
-            if (privateCoordinates.latitude == null || privateCoordinates.longitude == null) continue;
-            coordinateUpdates.push({ locationName: group.locationName, latitude: privateCoordinates.latitude, longitude: privateCoordinates.longitude });
-            completed += group.count;
-          }
-        } catch {
-          failed.push(group.locationName);
-        }
-      }
-      try {
-        await applyCoordinatesToLocations(db, coordinateUpdates);
-      } catch {
-        setNotice({ title: '补点失败', message: '地点坐标没有写入数据库，请稍后重试。' });
-        return;
-      }
-      setNotice({
-        title: '补点完成',
-        message: failed.length
-          ? `已补全 ${completed} 条记录；${failed.length} 个名称无法确定，请逐条手动选点：${failed.slice(0, 3).join('、')}${failed.length > 3 ? '…' : ''}`
-          : `已为 ${completed} 条旧记录补全坐标。请检查地图位置，模糊名称建议手动修正。`,
-      });
-    } finally {
-      setBackfilling(false);
-    }
-  }
-
-  if (loading) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><PageHeader title="足迹地图" /><PageLoading /></SafeAreaView>;
-  if (loadError) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><PageHeader title="足迹地图" /><LoadError title="足迹暂时没有加载出来" onRetry={() => void load()} /></SafeAreaView>;
-
-  return <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <PageHeader title="足迹地图" action={{
-      label: viewMode === 'map' ? '地点列表' : '返回地图',
-      onPress: () => setViewMode((value) => value === 'map' ? 'list' : 'map'),
-    }} />
-
-    <View style={styles.summary}>
-      <View style={styles.summaryRow}>
-        <Pressable onPress={() => setRangePickerVisible(true)} style={[styles.rangeButton, { backgroundColor: readingTheme.surface }]}>
-          <Text style={[styles.rangeButtonText, { color: readingTheme.accent }]}>{rangeLabel}</Text>
-          <View style={[styles.rangeButtonChevron, { borderColor: readingTheme.accent }]} />
+  return <SafeAreaView edges={['top', 'bottom']} style={[styles.page, { backgroundColor: theme.background }]}>
+    <PageHeader title="足迹地图" action={{ label: isList ? '返回地图' : '地点列表', disabled: busy,
+      onPress: isList ? () => { Keyboard.dismiss(); update({ viewMode: 'map' }); } : showList }} />
+    {data.entries.length || filtered ? <>
+      <View style={[styles.search, { backgroundColor: theme.surface }]}>
+        <SymbolView name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }} size={17} tintColor={theme.secondary} />
+        <TextInput accessibilityLabel="搜索地点" placeholder="搜索地点" value={query} returnKeyType="search" autoCorrect={false}
+          placeholderTextColor={theme.secondary} style={[styles.input, { color: theme.text }]}
+          onChangeText={text => { setQuery(text); resetFocus(); }} />
+        {!!query && <Pressable accessibilityRole="button" accessibilityLabel="清空地点搜索" style={styles.clear}
+          onPress={() => { setQuery(''); resetFocus(); }}><Text style={{ fontSize: 20, color: theme.secondary }}>×</Text></Pressable>}
+        <Pressable accessibilityRole="button" accessibilityLabel={'选择时间，' + dayLabel} hitSlop={{ top: 8, bottom: 8 }}
+          style={[styles.period, { borderLeftColor: theme.border }]} onPress={() => { Keyboard.dismiss(); setPickingTime(true); }}>
+          <Text numberOfLines={2} style={[styles.periodLabel, { color: theme.accent }]}>{dayLabel}</Text>
+          <View style={[styles.chevron, { borderColor: theme.accent }]} />
         </Pressable>
-        <Text style={[styles.summaryText, { color: readingTheme.secondary }]}>{regions.length} 片足迹 · {visibleEntries.length} 段时光</Text>
       </View>
-    </View>
-
-    {viewMode === 'list' && places.length ? <View style={styles.listShell}>
-      <TextInput value={placeSearch} onChangeText={setPlaceSearch} placeholder="搜索地点" placeholderTextColor={readingTheme.secondary} style={[styles.placeSearch, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} />
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.listFilterScroll} contentContainerStyle={styles.listFilters}>
-        <Pressable onPress={() => setPlaceSort((value) => value === 'recent' ? 'visits' : 'recent')} style={[styles.listFilter, { backgroundColor: readingTheme.surface }]}><Text style={[styles.listFilterText, { color: readingTheme.accent }]}>{placeSort === 'recent' ? '最近到访' : '到访最多'} ⇅</Text></Pressable>
-      </ScrollView>
-      {duplicateCount ? <Pressable onPress={() => router.push('/content-management' as Href)} style={[styles.duplicateNotice, { backgroundColor: readingTheme.surface }]}>
-        <View style={styles.duplicateNoticeCopy}><Text style={[styles.duplicateNoticeTitle, { color: readingTheme.accent }]}>发现 {duplicateCount} 组相近地点</Text><Text style={[styles.duplicateNoticeText, { color: readingTheme.secondary }]}>可能是同一地点，只在确认后才会合并</Text></View>
-        <Text style={[styles.duplicateNoticeArrow, { color: readingTheme.accent }]}>整理 ›</Text>
-      </Pressable> : null}
-      <FlatList data={listPlaces} keyExtractor={(place) => place.id} contentContainerStyle={styles.placeList} showsVerticalScrollIndicator={false} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7} ListEmptyComponent={<Text style={[styles.noPlaces, { color: readingTheme.secondary }]}>没有符合条件的地点</Text>} renderItem={({ item: place }) => {
-          const preference = locationPreferences[place.name];
-          return <Pressable onPress={() => router.push(`/location/${encodeURIComponent(place.name)}` as Href)} style={[styles.placeListRow, { backgroundColor: readingTheme.surface }]}>
-            <View style={[styles.placeListIcon, { backgroundColor: readingTheme.accentSoft }]}><Text style={[styles.placeListLeaf, { color: readingTheme.accent }]}>{preference?.favorite ? '★' : '🍃'}</Text></View>
-            <View style={styles.placeListCopy}><View style={styles.placeListNameRow}><Text numberOfLines={1} style={[styles.placeListName, { color: readingTheme.text }]}>{place.name}</Text></View><Text style={[styles.placeListMeta, { color: readingTheme.secondary }]}>{place.entries.length} 次到访 · 最近 {shortDate(place.entries[0].occurredAt)}</Text></View>
-            <Text style={[styles.placeListArrow, { color: readingTheme.accent }]}>›</Text>
-          </Pressable>;
-        }} />
-    </View> : viewMode === 'map' && places.length ? <View style={styles.mapShell}>
-      <GaodeMapPrivacyGate onDecline={() => setViewMode('list')}><MapView
-        key={mapAttempt}
-        ref={mapRef}
-        style={StyleSheet.absoluteFill}
-        mapType={MapType.Standard}
-        initialCameraPosition={{ target: { latitude: displayedCamera.latitude, longitude: displayedCamera.longitude }, zoom: displayedCamera.zoom }}
-        minZoom={3}
-        maxZoom={MAP_MAX_ZOOM}
-        compassEnabled={false}
-        zoomControlsEnabled={false}
-        myLocationButtonEnabled={false}
-        rotateGesturesEnabled={false}
-        scrollGesturesEnabled
-        tiltGesturesEnabled={false}
-        zoomGesturesEnabled
-        onLoad={() => {
-          setMapReady(true);
-          setMapTimedOut(false);
-        }}
-        onMapPress={() => setSelectedRegion(null)}
-        onCameraIdle={(event) => {
-          const { target, zoom } = event.nativeEvent.cameraPosition;
-          if (!target || zoom == null) return;
-          setMapCamera({ latitude: target.latitude, longitude: target.longitude, zoom });
-        }}
-      >
-        {regions.map((region) => {
-          const visits = region.places.reduce((total, place) => total + place.entries.length, 0);
-          const glowStrength = Math.min(0.22, 0.11 + Math.log2(visits + 1) * 0.025);
-          return <Circle
-            key={`halo-${region.id}`}
-            center={wgs84ToGcj02({ latitude: region.latitude, longitude: region.longitude })}
-            radius={Math.min(360, 180 + Math.log2(visits + 1) * 32)}
-            fillColor={selectedRegion?.id === region.id ? 'rgba(111, 156, 138, 0.25)' : `rgba(111, 156, 138, ${glowStrength})`}
-            strokeColor={selectedRegion?.id === region.id ? 'rgba(79, 125, 107, 0.72)' : 'rgba(111, 156, 138, 0.34)'}
-            strokeWidth={1}
-            zIndex={Math.max(0, visits - 1)}
-            onCirclePress={(event) => void pressRegion(region.id, event.timeStamp)}
-          />;
-        })}
-        {regions.map((region) => {
-          const moments = region.places.reduce((total, place) => total + place.entries.length, 0);
-          const active = selectedRegion?.id === region.id;
-          const leafSize = Math.min(28, 18 + Math.log2(moments + 1) * 2);
-          return <Marker
-            key={region.id}
-            cacheKey={`footprint-region-${region.id}-${moments}-${active ? 'active' : 'idle'}`}
-            position={wgs84ToGcj02({ latitude: region.latitude, longitude: region.longitude })}
-            zIndex={moments}
-            onMarkerPress={(event) => void pressRegion(region.id, event.timeStamp)}
-          >
-            <View style={[styles.memoryMarker, { width: leafSize + 8, height: leafSize + 8 }, active && styles.memoryMarkerActive]}>
-              <View style={[styles.memoryLeaf, { width: leafSize * 1.18, height: leafSize * 0.72 }, active && styles.memoryLeafActive]}>
-                <View style={styles.memoryLeafVein} />
-              </View>
-              <View style={styles.memoryLeafStem} />
-              {region.places.length > 1 ? <View style={styles.clusterBadge}><Text style={styles.clusterBadgeText}>{region.places.length}</Text></View> : null}
-            </View>
-          </Marker>;
-        })}
-      </MapView></GaodeMapPrivacyGate>
-      {!mapReady ? <View pointerEvents={mapTimedOut ? 'auto' : 'none'} style={styles.mapLoading}>
-        {mapTimedOut ? <>
-          <Text style={styles.mapLoadingTitle}>地图暂时没有加载出来</Text>
-          <Text style={styles.mapLoadingText}>可以重新加载，或先使用地点列表查看已经保存的足迹。技术信息可在“关于拾时”中导出诊断。</Text>
-          <View style={styles.mapFailureActions}>
-            <PrimaryButton onPress={retryMap} style={styles.retryButton}><ButtonLabel>重新加载</ButtonLabel></PrimaryButton>
-            <SecondaryButton onPress={() => setViewMode('list')} style={[styles.listFallbackButton, { backgroundColor: readingTheme.background }]}><ButtonLabel tone="secondary">切换地点列表</ButtonLabel></SecondaryButton>
-          </View>
-        </> : <>
-          <ActivityIndicator color={colors.primary} />
-          <Text style={styles.mapLoadingText}>正在加载地图…</Text>
-        </>}
+      <FilterStrip options={[
+        { key: 'all', label: '全部地点', selected: !view.favoriteOnly && !view.category, onPress: () => filter({ favoriteOnly: false, category: null }) },
+        { key: 'favorite', label: '已收藏', accessibilityLabel: '仅看已收藏地点', selected: view.favoriteOnly, onPress: () => filter({ favoriteOnly: !view.favoriteOnly }) },
+        ...categories.map(category => ({ key: category, label: category, selected: category === view.category,
+          onPress: () => filter({ category: category === view.category ? null : category }) })),
+      ]} />
+      <View style={styles.summary}>
+        <Text style={[styles.count, { color: theme.secondary }]}>{stats.places} 个地点 · {stats.days} 天 · {stats.records} 条日记</Text>
+        {filtered && places.length > 0 && <Pressable accessibilityRole="button" hitSlop={4} onPress={clearAll}>
+          <Text style={[styles.link, { color: theme.accent }]}>清除筛选</Text>
+        </Pressable>}
+        {isList && rows.length > 1 && <Pressable accessibilityRole="button" hitSlop={4}
+          accessibilityLabel={view.sort === 'recent' ? '当前按最近到访排序，改按到访天数' : '当前按到访天数排序，改按最近到访'}
+          onPress={() => { list.current?.scrollToOffset({ offset: 0, animated: false }); update({ sort: view.sort === 'recent' ? 'visits' : 'recent' }); }}>
+          <Text style={[styles.link, { color: theme.accent }]}>{view.sort === 'recent' ? '最近到访' : '到访天数'} ⇅</Text>
+        </Pressable>}
+      </View>
+    </> : null}
+    {isList ? <FlatList ref={list} data={rows} keyExtractor={place => place.id} contentContainerStyle={styles.list}
+      keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" initialNumToRender={10} maxToRenderPerBatch={10} windowSize={7}
+      ListHeaderComponent={!filtered ? <View>
+        <PendingLocations count={data.missingCoordinates} entries={data.pendingEntries} groups={data.pendingGroups} onBusyChange={setBusy} />
+        {duplicateCount > 0 && <View style={styles.duplicates}>
+          <SettingRow title={duplicateCount + ' 组相近地点'} description="核对名称与距离，确认后再合并"
+            onPress={() => router.push({ pathname: '/metadata', params: { duplicates: '1' } } as Href)} />
+        </View>}
       </View> : null}
-      <Pressable accessibilityLabel="显示全部足迹" hitSlop={8} onPress={resetCamera} style={styles.resetButton}><Text style={styles.resetText}>全部足迹</Text></Pressable>
-    </View> : !places.length ? <View style={[styles.empty, { backgroundColor: readingTheme.surface }]}>
-      <Text style={[styles.emptyTitle, { color: readingTheme.text }]}>还没有可点亮的地点</Text>
-      <Text style={[styles.emptyText, { color: readingTheme.secondary }]}>记录时使用自动定位，保存坐标后就会出现在这里。</Text>
-    </View> : null}
-
-    {selectedRegion && selectedRegionEntries.length ? <View style={[styles.placeCard, { backgroundColor: readingTheme.background, borderColor: readingTheme.border }]}>
-      <View style={styles.placeHeader}><View style={styles.placeHeading}><Text numberOfLines={1} style={[styles.placeName, { color: readingTheme.text }]}>{selectedRegion.places.length === 1 ? selectedRegion.places[0].name : '一片熟悉的地方'}</Text><Text style={[styles.placeMeta, { color: readingTheme.secondary }]}>{selectedRegion.places.length > 1 ? `${selectedRegion.places.length} 个地点 · ${selectedRegionEntries.length} 段时光` : `${selectedRegionEntries.length} 次到访 · 最近 ${shortDate(selectedRegionEntries[0].occurredAt)}`}</Text></View><Pressable hitSlop={10} onPress={() => setSelectedRegion(null)}><Text style={[styles.close, { color: readingTheme.secondary }]}>×</Text></Pressable></View>
-      {selectedRegion.places.length > 1 ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.regionPlaces}>
-        {selectedRegion.places.slice(0, 5).map((place) => <Pressable key={place.id} hitSlop={6} onPress={() => router.push(`/location/${encodeURIComponent(place.name)}` as Href)} style={[styles.regionPlace, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} style={[styles.regionPlaceText, { color: readingTheme.accent }]}>{place.name}</Text></Pressable>)}
-      </ScrollView> : null}
-      <Pressable onPress={() => router.push({ pathname: '/entry/[id]', params: { id: selectedRegionEntries[0].id } })} style={[styles.latestEntry, { backgroundColor: readingTheme.surface }]}>
-        <Text style={[styles.entryDate, { color: readingTheme.accent }]}>最近一次 · {shortDate(selectedRegionEntries[0].occurredAt)}</Text>
-        <Text numberOfLines={1} style={[styles.latestEntryText, { color: readingBodyStyle.color, fontFamily: readingFontFamily, letterSpacing: readingBodyStyle.letterSpacing }]}>{selectedRegionEntries[0].content || '一段没有文字的时光'}</Text>
-      </Pressable>
-      {selectedRegion.places.length === 1 ? <Pressable onPress={() => router.push(`/location/${encodeURIComponent(selectedRegion.places[0].name)}` as Href)} style={styles.placeDetailButton}><Text style={[styles.placeDetailText, { color: readingTheme.accent }]}>查看这里的记录 ›</Text></Pressable> : null}
-    </View> : null}
-
-    {viewMode === 'list' && missingCoordinates && !selectedRegion ? <View style={styles.pendingArea}>
-      <Pressable
-        accessibilityState={{ expanded: pendingVisible }}
-        onPress={() => setPendingVisible((value) => !value)}
-        style={[styles.pendingToggle, { backgroundColor: readingTheme.surface }]}
-      >
-        <View style={styles.pendingHeading}><Text style={[styles.pendingTitle, { color: readingTheme.accent }]}>{missingCoordinates} 条记录等待点亮</Text><Text style={[styles.pendingHint, { color: readingTheme.secondary }]}>已有地点名称，但还缺少地图坐标</Text></View>
-        <Pressable disabled={backfilling} onPress={(event) => { event.stopPropagation(); setBackfillConfirmationVisible(true); }} style={styles.backfillButton}><Text style={styles.backfillText}>{backfilling ? '补全中…' : '智能补点'}</Text></Pressable>
-        <View style={[styles.pendingChevron, pendingVisible && styles.pendingChevronOpen]} />
-      </Pressable>
-      {pendingVisible ? <View style={[styles.pendingList, { backgroundColor: readingTheme.background, borderColor: readingTheme.border }]}>
-        {pendingEntries.map((entry) => <Pressable
-          key={entry.id}
-          onPress={() => router.push({ pathname: '/compose', params: { id: entry.id } })}
-          style={[styles.pendingRow, { borderBottomColor: readingTheme.border }]}
-        >
-          <View style={styles.pendingCopy}>
-            <Text numberOfLines={1} style={[styles.pendingLocation, { color: readingTheme.text }]}>⌖ {entry.locationName}</Text>
-            <Text numberOfLines={1} style={[styles.pendingContent, { color: readingTheme.secondary }]}>{entry.content || shortDate(entry.occurredAt)}</Text>
-          </View>
-          <Text style={[styles.pendingAction, { color: readingTheme.accent }]}>去定位 ›</Text>
-        </Pressable>)}
-        {missingCoordinates > pendingEntries.length ? <Text style={[styles.pendingMore, { color: readingTheme.secondary }]}>先显示最近 {pendingEntries.length} 条</Text> : null}
-      </View> : null}
-    </View> : null}
-    <BottomSheet visible={rangePickerVisible} onClose={() => setRangePickerVisible(false)} backgroundColor={readingTheme.background} contentHeight={300}>
-      <ScrollView bounces={false} style={styles.rangePickerScroll} contentContainerStyle={styles.rangePicker} showsVerticalScrollIndicator={false}>
-        <Text style={[styles.rangeTitle, { color: readingTheme.text }]}>查看哪段时光？</Text>
-        <View style={styles.rangeChoices}>
-          <Pressable onPress={() => chooseYear(null)} style={[styles.rangeChoice, !selectedYear && !selectedMonth && !customRange && styles.rangeChoiceActive, { borderBottomColor: readingTheme.border }]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>全部时间</Text><Text style={[styles.rangeChoiceMark, { color: readingTheme.accent }]}>{!selectedYear && !selectedMonth && !customRange ? '✓' : ''}</Text></Pressable>
-          <Pressable onPress={() => chooseYear(new Date().getFullYear())} style={[styles.rangeChoice, selectedYear === new Date().getFullYear() && styles.rangeChoiceActive, { borderBottomColor: readingTheme.border }]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>今年</Text><Text style={[styles.rangeChoiceMark, { color: readingTheme.accent }]}>{selectedYear === new Date().getFullYear() ? '✓' : ''}</Text></Pressable>
-          <Pressable onPress={() => chooseMonth(localDateKey(new Date().toISOString()).slice(0, 7))} style={[styles.rangeChoice, selectedMonth === localDateKey(new Date().toISOString()).slice(0, 7) && styles.rangeChoiceActive, { borderBottomColor: readingTheme.border }]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>本月</Text><Text style={[styles.rangeChoiceMark, { color: readingTheme.accent }]}>{selectedMonth === localDateKey(new Date().toISOString()).slice(0, 7) ? '✓' : ''}</Text></Pressable>
-          <Pressable onPress={() => { setRangePickerVisible(false); setRangeStart(customRange?.start ?? ''); setRangeEnd(customRange?.end ?? ''); setRangeEditorVisible(true); }} style={[styles.rangeChoice, styles.rangeChoiceLast]}><Text style={[styles.rangeChoiceText, { color: readingTheme.text }]}>自定义日期</Text><View style={styles.rangeChoiceChevron} /></Pressable>
-        </View>
-      </ScrollView>
-    </BottomSheet>
-    <Modal visible={rangeEditorVisible} transparent animationType="fade" onRequestClose={() => setRangeEditorVisible(false)}>
-      <Pressable onPress={() => setRangeEditorVisible(false)} style={styles.overlay}><Pressable onPress={(event) => event.stopPropagation()} style={[styles.rangeEditor, { backgroundColor: readingTheme.background }]}>
-        <Text style={[styles.rangeTitle, { color: readingTheme.text }]}>自定义足迹时间</Text>
-        <Text style={[styles.rangeHint, { color: readingTheme.secondary }]}>输入开始与结束日期</Text>
-        <View style={styles.rangeInputs}><TextInput value={rangeStart} onChangeText={setRangeStart} placeholder="2026-01-01" placeholderTextColor={readingTheme.secondary} style={[styles.rangeInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Text style={[styles.rangeDash, { color: readingTheme.secondary }]}>至</Text><TextInput value={rangeEnd} onChangeText={setRangeEnd} placeholder="2026-12-31" placeholderTextColor={readingTheme.secondary} style={[styles.rangeInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /></View>
-        <View style={styles.rangeActions}><Pressable onPress={() => { setCustomRange(null); setRangeEditorVisible(false); }}><Text style={[styles.rangeCancel, { color: readingTheme.secondary }]}>清除</Text></Pressable><Pressable onPress={applyCustomRange}><Text style={[styles.rangeSave, { color: readingTheme.accent }]}>查看足迹</Text></Pressable></View>
-      </Pressable></Pressable>
-    </Modal>
-    <AppDialog visible={Boolean(notice)} title={notice?.title ?? ''} message={notice?.message} onClose={() => setNotice(null)} actions={[{ label: '知道了', tone: 'primary', onPress: () => setNotice(null) }]} />
-    <AppDialog visible={backfillConfirmationVisible} title="智能补全旧地点？" message={`将搜索 ${pendingGroups.length} 个地点名称，并把结果应用到同名记录。像“家”“学校”这样的名称可能不准确，之后可以逐条修正。`} onClose={() => setBackfillConfirmationVisible(false)} actions={[{ label: '取消', onPress: () => setBackfillConfirmationVisible(false) }, { label: '开始补全', tone: 'primary', onPress: () => { setBackfillConfirmationVisible(false); void backfillPendingLocations(); } }]} />
-    <AppDialog visible={backfillPrivacyVisible} title="怎样保存补全的坐标？" message="本次补点会对所有待处理地点使用同一种精度。" onClose={() => setBackfillPrivacyVisible(false)} actions={[{ label: '取消', onPress: () => setBackfillPrivacyVisible(false) }, { label: '约 1 公里', onPress: () => { setBackfillPrivacyVisible(false); void backfillPendingLocations('approximate'); } }, { label: '精确坐标', tone: 'primary', onPress: () => { setBackfillPrivacyVisible(false); void backfillPendingLocations('precise'); } }]} />
+      ListEmptyComponent={<EmptyState {...empty} compact symbol="" />}
+      renderItem={({ item }) => <PlaceRow place={item} onOpen={open} onLocate={locate} />} />
+      : places.length ? <GaodeMapPrivacyGate onDecline={showList} declineLabel="查看地点列表">
+        <FootprintMap places={places} camera={temporary ? temporaryCamera : view.camera} focusedId={focusedId}
+          onCamera={camera => temporary ? setTemporaryCamera(camera) : update({ camera })}
+          onOpen={open} onList={showList} onFocus={setFocusedId} />
+      </GaodeMapPrivacyGate> : <PageState symbol="" {...empty} />}
+    {pickingTime && <FootprintTimeSheet value={time} today={today} onClose={() => setPickingTime(false)}
+      onSelect={next => { resetFocus(); setTime(next); setPickingTime(false); }} />}
   </SafeAreaView>;
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
-  summary: { paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.sm },
-  summaryRow: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
-  rangeButton: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.md, borderRadius: radii.pill },
-  rangeButtonText: { color: colors.primary, fontSize: 11, fontWeight: '700' },
-  rangeButtonChevron: { width: 6, height: 6, marginTop: -3, borderRightWidth: 1.5, borderBottomWidth: 1.5, borderColor: colors.primary, transform: [{ rotate: '45deg' }] },
-  summaryText: { flexShrink: 1, fontSize: 11, textAlign: 'right' },
-  mapShell: { flex: 1, overflow: 'hidden', marginHorizontal: spacing.md, borderRadius: radii.lg, backgroundColor: colors.primarySoft },
-  listShell: { flex: 1 }, placeSearch: { height: 42, marginHorizontal: spacing.xl, paddingHorizontal: spacing.md, borderRadius: radii.pill, fontSize: 11 },
-  listFilterScroll: { flexGrow: 0, height: 40 }, listFilters: { alignItems: 'center', paddingHorizontal: spacing.xl, paddingVertical: 4 }, listFilter: { minHeight: 30, justifyContent: 'center', paddingHorizontal: spacing.sm, borderRadius: radii.pill }, listFilterText: { color: colors.primary, fontSize: 10, fontWeight: '700' },
-  duplicateNotice: { minHeight: 50, flexDirection: 'row', alignItems: 'center', marginHorizontal: spacing.xl, marginBottom: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radii.md },
-  duplicateNoticeCopy: { flex: 1, minWidth: 0 }, duplicateNoticeTitle: { color: colors.primary, fontSize: 11, fontWeight: '700' }, duplicateNoticeText: { marginTop: 2, fontSize: 10 }, duplicateNoticeArrow: { marginLeft: spacing.sm, color: colors.primary, fontSize: 10, fontWeight: '700' },
-  placeList: { gap: spacing.sm, paddingHorizontal: spacing.xl, paddingBottom: spacing.xxl }, placeListRow: { minHeight: 60, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radii.md },
-  placeListIcon: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 19, backgroundColor: colors.primarySoft }, placeListLeaf: { color: colors.primary, fontSize: 17 },
-  placeListCopy: { flex: 1, minWidth: 0, paddingHorizontal: spacing.md }, placeListNameRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm }, placeListName: { flexShrink: 1, fontFamily: fonts.serif, fontSize: 14, fontWeight: '600' },
-  placeListMeta: { marginTop: 1, fontSize: 11 }, placeListArrow: { color: colors.primary, fontSize: 18 }, noPlaces: { paddingTop: spacing.xxl, textAlign: 'center', fontSize: 12 },
-  mapLoading: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xxl, backgroundColor: colors.primarySoft },
-  mapLoadingTitle: { color: colors.text, fontFamily: fonts.serif, fontSize: 17, textAlign: 'center' },
-  mapLoadingText: { marginTop: spacing.sm, color: colors.textSecondary, fontSize: 11, lineHeight: 18, textAlign: 'center' },
-  mapFailureActions: { width: '100%', maxWidth: 250, gap: spacing.sm, marginTop: spacing.lg },
-  retryButton: { minHeight: 44 },
-  listFallbackButton: { minHeight: 44 },
-  memoryMarker: { alignItems: 'center', justifyContent: 'center', borderRadius: 24, backgroundColor: '#FFFFFFB8', elevation: 2 },
-  memoryMarkerActive: { backgroundColor: '#FFFFFFF2', elevation: 4 },
-  memoryLeaf: { overflow: 'hidden', borderTopLeftRadius: 3, borderTopRightRadius: 24, borderBottomRightRadius: 3, borderBottomLeftRadius: 24, backgroundColor: '#7FA593', transform: [{ rotate: '-28deg' }] },
-  memoryLeafActive: { backgroundColor: colors.primary, transform: [{ rotate: '-28deg' }, { scale: 1.08 }] },
-  memoryLeafVein: { position: 'absolute', left: '15%', top: '46%', width: '70%', height: 1.25, borderRadius: 1, backgroundColor: '#DDEBE5CC' },
-  memoryLeafStem: { position: 'absolute', left: '18%', bottom: '17%', width: 7, height: 1.5, borderRadius: 1, backgroundColor: '#7FA593', transform: [{ rotate: '-28deg' }] },
-  clusterBadge: { position: 'absolute', top: 0, right: 0, minWidth: 18, height: 18, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, borderRadius: 9, backgroundColor: colors.primary },
-  clusterBadgeText: { color: '#FFFFFF', fontSize: 9, fontWeight: '800' },
-  resetButton: { position: 'absolute', right: spacing.md, bottom: spacing.md, minHeight: 32, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radii.pill, backgroundColor: '#FFFFFFEE', elevation: 3, shadowColor: '#000000', shadowOpacity: 0.1, shadowRadius: 5, shadowOffset: { width: 0, height: 2 } }, resetText: { color: colors.primary, fontSize: 10, fontWeight: '700' },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', margin: spacing.xl, padding: spacing.xxl, borderRadius: radii.lg }, emptyTitle: { fontFamily: fonts.serif, fontSize: 18 }, emptyText: { marginTop: spacing.sm, fontSize: 11, lineHeight: 18, textAlign: 'center' },
-  placeCard: { marginHorizontal: spacing.md, marginTop: spacing.xs, paddingHorizontal: spacing.md, paddingTop: spacing.xs, borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.lg }, placeHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', paddingBottom: spacing.xs }, placeHeading: { flex: 1, paddingRight: spacing.md }, placeName: { fontFamily: fonts.serif, fontSize: 16, fontWeight: '600' }, placeMeta: { marginTop: 2, fontSize: 10 }, close: { minWidth: 36, minHeight: 36, paddingLeft: spacing.md, fontSize: 20, lineHeight: 36 },
-  regionPlaces: { gap: spacing.xs, paddingBottom: spacing.xs }, regionPlace: { maxWidth: 145, minHeight: 26, justifyContent: 'center', paddingHorizontal: spacing.sm, borderRadius: radii.pill }, regionPlaceText: { color: colors.primary, fontSize: 9, fontWeight: '600' },
-  latestEntry: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radii.md }, entryDate: { color: colors.primary, fontSize: 10, fontWeight: '700' }, latestEntryText: { marginTop: 3, fontSize: 11, lineHeight: 17 },
-  placeDetailButton: { minHeight: 38, alignItems: 'center', justifyContent: 'center' }, placeDetailText: { color: colors.primary, fontSize: 10, fontWeight: '700' },
-  pendingArea: { paddingHorizontal: spacing.md, paddingTop: spacing.sm },
-  pendingToggle: { minHeight: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.md },
-  pendingHeading: { flex: 1, minWidth: 0 },
-  pendingTitle: { color: colors.primary, fontSize: 12, fontWeight: '700' }, pendingHint: { marginTop: 2, fontSize: 11 },
-  backfillButton: { minHeight: 36, justifyContent: 'center', marginLeft: spacing.sm, paddingHorizontal: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.primary }, backfillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
-  pendingChevron: { width: 7, height: 7, marginLeft: spacing.sm, marginTop: -3, borderRightWidth: 1.5, borderBottomWidth: 1.5, borderColor: colors.primary, transform: [{ rotate: '45deg' }] },
-  pendingChevronOpen: { marginTop: 4, transform: [{ rotate: '-135deg' }] },
-  pendingList: { marginTop: spacing.xs, paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.md },
-  pendingRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth },
-  pendingCopy: { flex: 1, paddingRight: spacing.md }, pendingLocation: { fontSize: 12, fontWeight: '600' }, pendingContent: { marginTop: 2, fontSize: 11 },
-  pendingAction: { color: colors.primary, fontSize: 11, fontWeight: '700' }, pendingMore: { paddingVertical: spacing.md, fontSize: 11, textAlign: 'center' },
-  overlay: { flex: 1, justifyContent: 'center', padding: spacing.xl, backgroundColor: '#00000055' }, rangePickerScroll: { flex: 1 }, rangePicker: { paddingHorizontal: spacing.xl, paddingTop: spacing.xxl, paddingBottom: spacing.sm }, rangeEditor: { padding: spacing.xl, borderRadius: radii.lg },
-  rangeTitle: { fontFamily: fonts.serif, fontSize: 18, fontWeight: '600' }, rangeHint: { marginTop: spacing.xs, fontSize: 11 },
-  rangeChoices: { marginTop: spacing.md }, rangeChoice: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: StyleSheet.hairlineWidth }, rangeChoiceLast: { borderBottomWidth: 0 }, rangeChoiceActive: { opacity: 1 }, rangeChoiceText: { fontSize: 13 }, rangeChoiceMark: { color: colors.primary, fontSize: 15, fontWeight: '700' },
-  rangeChoiceChevron: { width: 7, height: 7, marginRight: 3, borderRightWidth: 1.5, borderBottomWidth: 1.5, borderColor: colors.primary, transform: [{ rotate: '-45deg' }] },
-  rangeInputs: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.lg }, rangeInput: { flex: 1, height: 44, paddingHorizontal: spacing.sm, borderRadius: radii.md, fontSize: 12 }, rangeDash: { fontSize: 11 },
-  rangeActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.xl, marginTop: spacing.xl }, rangeCancel: { fontSize: 11 }, rangeSave: { color: colors.primary, fontSize: 11, fontWeight: '700' },
+  page: { flex: 1 },
+  search: { flexDirection: 'row', alignItems: 'center', marginHorizontal: spacing.xl, marginTop: spacing.md,
+    minHeight: 44, paddingLeft: spacing.md, borderRadius: radii.md },
+  input: { flex: 1, minWidth: 0, paddingHorizontal: spacing.sm, paddingVertical: spacing.sm, fontSize: 13 },
+  clear: { minHeight: 44, minWidth: 36, alignItems: 'center', justifyContent: 'center' },
+  period: { flexDirection: 'row', maxWidth: '55%', paddingHorizontal: spacing.md, paddingVertical: spacing.xs, gap: spacing.sm,
+    alignItems: 'center', justifyContent: 'center', borderLeftWidth: StyleSheet.hairlineWidth },
+  periodLabel: { fontSize: 12, flexShrink: 1, textAlign: 'center', fontWeight: '600' },
+  chevron: { width: 7, height: 7, marginTop: -3, borderBottomWidth: 1.5, borderRightWidth: 1.5, transform: [{ rotate: '45deg' }] },
+  summary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 32, marginHorizontal: spacing.xl, gap: spacing.sm },
+  count: { fontSize: 11, flex: 1, lineHeight: 17 },
+  link: { fontSize: 11, fontWeight: '600', paddingVertical: spacing.sm },
+  list: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxl },
+  duplicates: { marginTop: spacing.sm },
 });

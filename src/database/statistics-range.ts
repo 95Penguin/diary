@@ -41,15 +41,22 @@ export function getStatisticsRange(
   return { start: start.toISOString(), end: end.toISOString() };
 }
 
-// Compare Jan 1 through the same local calendar day last year. When there is
-// no Feb 29, the comparison ends after Feb 28 rather than after March 1.
+// Only the current period is partial. Use local dates rather than elapsed
+// milliseconds so DST and shorter months don't move the comparison by a day.
 export function statisticsWindow(period: StatisticsPeriod, anchor: Date, offset: number, asOf?: Date) {
   const range = getStatisticsRange(period, anchor, offset);
-  if (period === 'year' && asOf && asOf.getFullYear() === anchor.getFullYear()) {
-    const year = asOf.getFullYear() + offset;
-    const month = asOf.getMonth();
-    const lastDay = new Date(year, month + 1, 0).getDate();
-    range.end = new Date(year, month, Math.min(asOf.getDate(), lastDay) + 1).toISOString();
+  if (!asOf) return range;
+  const selected = offset === 0 ? range : getStatisticsRange(period, anchor);
+  if (asOf.getTime() < Date.parse(selected.start) || asOf.getTime() >= Date.parse(selected.end)) return range;
+  const start = new Date(range.start);
+  if (period === 'week') {
+    const days = (asOf.getDay() + 6) % 7 + 1;
+    range.end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + days).toISOString();
+  } else {
+    const year = start.getFullYear();
+    const month = period === 'year' ? asOf.getMonth() : start.getMonth();
+    const last = new Date(year, month + 1, 0).getDate();
+    range.end = new Date(year, month, Math.min(asOf.getDate(), last) + 1).toISOString();
   }
   return range;
 }

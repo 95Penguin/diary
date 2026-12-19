@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { formatListDateTime } from '../src/utils/date.ts';
 import { encodeEntryDateRange, localDateKey } from '../src/utils/entry-time-range.ts';
 import { buildHeatmapGrid } from '../src/utils/memory-insights.ts';
+import { monthDay } from '../src/utils/summary-period.ts';
 
 const theme = { text: 'text', secondary: 'muted', accent: 'accent', danger: 'danger', surface: 'card' };
 
@@ -183,4 +184,49 @@ test('year picker shows newest years first and restores the measured position of
   assert.equal(offsets.at(-1), 152);
   rows[1].props.onPress();
   assert.deepEqual(selected, [2023]);
+});
+
+test('monthly review aligns six weeks from Monday and keeps empty and future days distinct', () => {
+  const { MonthCalendar, WeekBars } = loadComponent('../summary-days', { dependencies: {
+    '@/components/ui/buttons': { buttonMetrics: { minimumTouchTarget: 44 } },
+    '@/utils/summary-period': { monthDay },
+  } });
+  const trend = Array.from({ length: 31 }, (_, i) => ({
+    key: localDateKey(new Date(2026, 2, i + 1)), entries: i === 28 ? 4 : 0, followUps: i === 29 ? 1 : 0, media: 0,
+  }));
+  const calls = [];
+  const props = { trend, last: '2026-03-30', selected: '2026-03-30', onSelect: key => calls.push(key) };
+  const [, weeks] = MonthCalendar(props).props.children;
+  assert.equal(weeks.length, 6);
+  const first = weeks[0].props.children;
+  assert.equal(first[5].type, 'View');
+  assert.equal(first[6].props.accessibilityLabel, '3月1日，0 条日记');
+  first[6].props.onPress();
+  const last = weeks[5].props.children;
+  assert.ok(last[0].props.accessibilityState.selected);
+  assert.match(last[0].props.accessibilityLabel, /1 条后续/);
+  last[0].props.onPress();
+  assert.ok(last[1].props.disabled);
+  assert.equal(last[2].type, 'View');
+  const bars = WeekBars({ ...props, trend: trend.slice(22, 29), selected: '2026-03-29' }).props.children;
+  assert.equal(bars.length, 7);
+  assert.equal(bars[6].props.accessibilityLabel, '3月29日，4 条日记');
+  bars[6].props.onPress();
+  assert.deepEqual(calls, ['2026-03-01', '2026-03-30', '2026-03-29']);
+});
+
+test('week bars show reply counts when no new entries exist and do not plot future zeros', () => {
+  const { WeekBars } = loadComponent('../summary-days', { dependencies: {
+    '@/components/ui/buttons': { buttonMetrics: { minimumTouchTarget: 44 } },
+    '@/utils/summary-period': { monthDay },
+  } });
+  const trend = Array.from({ length: 7 }, (_, i) => ({
+    key: localDateKey(new Date(2024, 11, 30 + i)), entries: 0, followUps: i === 2 ? 3 : 0, media: 0,
+  }));
+  const bars = WeekBars({ trend, last: '2025-01-01', selected: '2025-01-01' }).props.children;
+  assert.equal(bars[0].props.children[0].props.children, 0);
+  assert.equal(bars[2].props.children[0].props.children, 3);
+  assert.ok(bars[2].props.accessibilityState.selected);
+  assert.equal(bars[3].props.children[0].props.children, '');
+  assert.ok(bars[3].props.disabled);
 });

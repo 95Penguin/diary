@@ -13,6 +13,8 @@ import { deleteJournalImage } from '@/utils/image-storage';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { cleanupExpiredTimeCapsules, permanentlyDeleteTimeCapsule, restoreTimeCapsule } from '@/database/time-capsule-repository';
 import { AppDialog } from '@/components/app-dialog';
+import { showAppDialog } from '@/components/app-dialog-host';
+import { checkTimeCapsuleReminder } from '@/utils/time-capsule-notifications';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -53,7 +55,29 @@ export default function TrashScreen() {
     finally { setWorkingId(null); }
   }
 
-  async function restoreCapsule(item: DeletedEntrySummary) { if (workingId) return; setWorkingId(item.id); try { const restored = await restoreTimeCapsule(db, item.id); await load(); notify(restored ? '时间胶囊已恢复' : '该项已不在回收站，请刷新查看'); } catch { notify('恢复失败，请稍后重试'); } finally { setWorkingId(null); } }
+  async function restoreCapsule(item: DeletedEntrySummary) {
+    if (workingId) return;
+    setWorkingId(item.id);
+    try {
+      const restored = await restoreTimeCapsule(db, item.id);
+      const reminder = restored ? await checkTimeCapsuleReminder(db, item.id, true).catch(() => 'failed') : 'off';
+      await load();
+      if (reminder === 'failed' || reminder === 'permission') {
+        await showAppDialog({
+          title: '时间胶囊已恢复',
+          message: reminder === 'permission'
+            ? '到期提醒未开启。请在系统设置中允许拾时发送通知，再到胶囊详情中开启提醒。'
+            : '暂时无法恢复到期提醒，请稍后在胶囊详情中重试。',
+        });
+      } else {
+        notify(restored ? '时间胶囊已恢复' : '该项已不在回收站，请刷新查看');
+      }
+    } catch {
+      notify('恢复失败，请稍后重试');
+    } finally {
+      setWorkingId(null);
+    }
+  }
   async function removeCapsuleForever() { if (!pendingCapsuleDelete || workingId) return; const id = pendingCapsuleDelete.id; setWorkingId(id); try { const uris = await permanentlyDeleteTimeCapsule(db, id); uris.forEach(deleteJournalImage); setPendingCapsuleDelete(null); await load(); notify('时间胶囊已永久删除'); } catch { notify('删除失败，请稍后重试'); } finally { setWorkingId(null); } }
 
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>

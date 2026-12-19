@@ -34,7 +34,7 @@ import { prepareImagesForStorage } from '@/utils/image-processing';
 import { LocationPickerModal } from '@/components/location-picker-modal';
 import { applyJournalTemplate, JOURNAL_TEMPLATES, type JournalTemplate } from '@/utils/journal-templates';
 import { recordAppError } from '@/utils/app-error-log';
-import { applyLocationPrivacy, type CoordinatePrivacyChoice } from '@/utils/location-privacy';
+import { applyLocationPrivacy, privateLocationLabel, type CoordinatePrivacyChoice } from '@/utils/location-privacy';
 
 const MOOD_ICONS: Record<string, string> = { 开心: '😊', 平静: '😌', 期待: '✨', 激动: '🤩', 感动: '🥹', 紧张: '😰', 焦虑: '😟', 难过: '😔', 疲惫: '😴', 生气: '😤' };
 const WEATHER_ICONS: Record<string, string> = { 晴: '☀️', 多云: '⛅', 阴: '☁️', 雨: '🌧️', 雷雨: '⛈️', 雪: '🌨️', 雾: '🌫️', 风: '🌬️', 霾: '😷' };
@@ -347,29 +347,42 @@ export default function ComposeScreen() {
     leaving.current = true;
     setSaving(true);
     stopLocating();
-    const draftId = await recovery.pause();
     const newlyPersisted: string[] = [];
     let entryCommitted = false;
     try {
       let privateLatitude = latitude;
       let privateLongitude = longitude;
+      let savedName = locationName;
+      let savedAddress = locationAddress;
       if ((!id || locationCoordinateChanged) && latitude != null && longitude != null) {
         let choice: CoordinatePrivacyChoice = 'precise';
         if (preferences.locationPrivacyMode === 'ask') {
-          choice = (await showAppDialog({
+          const answer = await showAppDialog({
             title: '怎样保存这个地点？',
             message: '地点名称会保留，你可以选择坐标精度。',
             actions: [
               { label: '只存名称', value: 'nameOnly' },
               { label: '约 1 公里', value: 'approximate' },
               { label: '精确坐标', value: 'precise', tone: 'primary' },
+              { label: '取消', value: 'cancel' },
             ],
-          }) ?? 'nameOnly') as CoordinatePrivacyChoice;
+          });
+          if (answer !== 'nameOnly' && answer !== 'approximate' && answer !== 'precise') {
+            leaving.current = false;
+            setSaving(false);
+            return;
+          }
+          choice = answer;
         }
         ({ latitude: privateLatitude, longitude: privateLongitude } = applyLocationPrivacy(
           latitude, longitude, preferences.locationPrivacyMode, choice,
         ));
+        const precision = preferences.locationPrivacyMode === 'ask' ? choice : preferences.locationPrivacyMode;
+        savedName = privateLocationLabel(locationName, latitude, longitude, precision);
+        if (precision !== 'precise') savedAddress = savedName;
       }
+      // Keep recovery active while the privacy dialog is open or dismissed.
+      const draftId = await recovery.pause();
       const savedImages = await Promise.all(images.map(async (image) => {
         if (image.id) return image;
         const uri = await persistJournalImage(image.uri, image.fileName);
@@ -379,29 +392,29 @@ export default function ComposeScreen() {
       let entryId = id;
       let removedUris: string[] = [];
       const willLightNewPlace = !id && privateLatitude != null && privateLongitude != null
-        ? await isNewFootprintLocation(db, locationName, privateLatitude, privateLongitude)
+        ? await isNewFootprintLocation(db, savedName, privateLatitude, privateLongitude)
         : false;
       if (id) {
         removedUris = await updateEntryWithDetails(
-          db, id, { content, occurredAt, mood, weather, locationName, latitude: privateLatitude, longitude: privateLongitude }, savedImages, tags,
+          db, id, { content, occurredAt, mood, weather, locationName: savedName, latitude: privateLatitude, longitude: privateLongitude }, savedImages, tags,
         );
       } else {
-        entryId = await createEntryWithDetails(db, { content, occurredAt, mood, weather, locationName, latitude: privateLatitude, longitude: privateLongitude }, savedImages, tags, draftId);
+        entryId = await createEntryWithDetails(db, { content, occurredAt, mood, weather, locationName: savedName, latitude: privateLatitude, longitude: privateLongitude }, savedImages, tags, draftId);
       }
       if (!entryId) throw new Error('Missing entry id');
       entryCommitted = true;
-      if (locationName.trim() && privateLatitude != null && privateLongitude != null) {
-        if (locationAddress.trim()) {
+      if (savedName.trim() && privateLatitude != null && privateLongitude != null) {
+        if (savedAddress.trim() && (!id || locationCoordinateChanged || original?.locationName !== savedName)) {
           try {
-            await saveLocationDetail(db, locationName, {
-              address: locationAddress, latitude: privateLatitude, longitude: privateLongitude,
+            await saveLocationDetail(db, savedName, {
+              address: savedAddress, latitude: privateLatitude, longitude: privateLongitude,
             });
           } catch (error) { void recordAppError('compose.save-location-detail', error); }
         }
       }
       removedUris.forEach(deleteJournalImage);
       if (id) leaveComposer();
-      else router.replace({ pathname: '/entry/[id]', params: { id: entryId, saved: '1', ...(willLightNewPlace ? { lit: locationName.trim() } : {}) } });
+      else router.replace({ pathname: '/entry/[id]', params: { id: entryId, saved: '1', ...(willLightNewPlace ? { lit: savedName.trim() } : {}) } });
     } catch (error) {
       void recordAppError('compose.save-entry', error);
       if (!entryCommitted) {

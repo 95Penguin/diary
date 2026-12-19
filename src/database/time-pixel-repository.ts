@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { withWriteTransaction } from './write-transaction.ts';
 import { localDateKey } from '../utils/entry-time-range.ts';
 import { timePixelSaveImpact } from '../utils/time-pixel-impact.ts';
 import { EARLIEST_TIME_PIXEL_YEAR, isTimePixelDate, mergeTimePixelRanges, normalizeTimePixelSettings } from '../utils/time-pixels.ts';
@@ -54,18 +55,6 @@ function shiftedDate(value: string, days: number) {
   const date = new Date(`${value}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
-}
-
-async function withTimePixelWriteTransaction(db: SQLiteDatabase, task: (txn: SQLiteDatabase) => Promise<void>) {
-  // Expo's ordinary async transaction can absorb unrelated queries that happen
-  // while it is open. Use an exclusive transaction on native so the conflict
-  // signature and the following range rewrite are one uninterrupted operation.
-  if (typeof document === 'undefined') {
-    await db.withExclusiveTransactionAsync(async (txn) => task(txn as SQLiteDatabase));
-    return;
-  }
-  // withExclusiveTransactionAsync is not supported by expo-sqlite on web.
-  await db.withTransactionAsync(() => task(db));
 }
 
 function categoryFromRow(row: CategoryRow): TimePixelCategory {
@@ -179,7 +168,7 @@ export async function saveTimePixelRange(
   if (!isTimePixelDate(input.startDate) || !isTimePixelDate(input.endDate) || input.startDate > input.endDate) throw new Error('invalid-date-range');
   const timestamp = now.toISOString();
   const id = input.id ?? createId('pixel-range');
-  await withTimePixelWriteTransaction(db, async (txn) => {
+  await withWriteTransaction(db, async (txn) => {
     const category = await txn.getFirstAsync<{ kind: TimePixelKind }>('SELECT kind FROM time_pixel_categories WHERE id = ?', input.categoryId);
     if (!category) throw new Error('category-not-found');
     if (input.expectedImpactSignature !== undefined) {

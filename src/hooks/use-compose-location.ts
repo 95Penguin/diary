@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import * as Location from 'expo-location';
-import { reGeocode } from 'expo-gaode-map';
+import { ExpoGaodeMapModule, reGeocode } from 'expo-gaode-map';
+import { useSQLiteContext } from 'expo-sqlite';
+import { configureGaode, hasGaodeConsent } from '@/utils/gaode-privacy';
 import { formatLocationName } from '@/utils/location-name';
 import { wgs84ToGcj02 } from '@/utils/china-coordinates';
 import { rankNearbyPois } from '@/utils/location-poi';
 
 export function useComposeLocation() {
+  const db = useSQLiteContext();
   const [locationName, setLocationName] = useState('');
   const [locationAddress, setLocationAddress] = useState('');
   const [latitude, setLatitude] = useState<number | null>(null);
@@ -50,8 +53,15 @@ export function useComposeLocation() {
       setLocationStatus(`${source}${accuracy != null ? ` · 约 ±${Math.max(1, Math.round(accuracy))} 米` : ''} · 地址解析中…`);
       try {
         const systemAddressPromise = Location.reverseGeocodeAsync({ latitude: nextLatitude, longitude: nextLongitude }).catch(() => []);
+        const current = () => requestId === locationRequestRef.current && addressRequest === addressRequestRef.current;
+        const resolveWithGaode = async () => {
+          if (!(await hasGaodeConsent(db)) || !current()) return null;
+          await configureGaode(ExpoGaodeMapModule);
+          if (!current()) return null;
+          return reGeocode({ location: wgs84ToGcj02({ latitude: nextLatitude, longitude: nextLongitude }), radius: 200 });
+        };
         const gaodeResult = Platform.OS === 'android' ? await Promise.race([
-          reGeocode({ location: wgs84ToGcj02({ latitude: nextLatitude, longitude: nextLongitude }), radius: 200 }),
+          resolveWithGaode(),
           new Promise<never>((_, reject) => {
             setTimeout(() => reject(new Error('gaode-address-timeout')), 4000);
           }),

@@ -9,11 +9,12 @@ type NumberWheelColumnProps = {
   values: number[];
   selected: number;
   suffix: string;
+  visibleRows?: number;
   onPreview?: (value: number) => void;
   onSelect: (value: number) => void;
 };
 
-export function NumberWheelColumn({ values, selected, suffix, onPreview, onSelect }: NumberWheelColumnProps) {
+export function NumberWheelColumn({ values, selected, suffix, visibleRows = 4, onPreview, onSelect }: NumberWheelColumnProps) {
   const { readingTheme } = useAppPreferences();
   const ref = useRef<ScrollView>(null);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -56,7 +57,7 @@ export function NumberWheelColumn({ values, selected, suffix, onPreview, onSelec
       showsVerticalScrollIndicator={false}
       snapToInterval={NUMBER_WHEEL_ITEM_HEIGHT}
       decelerationRate="fast"
-      contentContainerStyle={styles.content}
+      contentContainerStyle={{ paddingVertical: (visibleRows - 1) * NUMBER_WHEEL_ITEM_HEIGHT / 2 }}
       scrollEventThrottle={16}
       onScroll={(event) => {
         const value = valueAtOffset(event.nativeEvent.contentOffset.y);
@@ -92,7 +93,6 @@ export function NumberWheelColumn({ values, selected, suffix, onPreview, onSelec
 
 const styles = StyleSheet.create({
   column: { flex: 1 },
-  content: { paddingVertical: 66 },
   item: { height: NUMBER_WHEEL_ITEM_HEIGHT, alignItems: 'center', justifyContent: 'center' },
   text: { fontSize: 16 },
   selectedText: { fontSize: 20, fontWeight: '600' },

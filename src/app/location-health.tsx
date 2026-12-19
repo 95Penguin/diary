@@ -47,8 +47,8 @@ export default function LocationHealthScreen() {
     <ScrollView contentContainerStyle={settingsLayout.content}>
       <SectionTitle first>地点体检</SectionTitle>
       {!report ? loadFailed ? <View style={styles.loadFailure}><Text style={[styles.description, { color: readingTheme.secondary }]}>地点体检暂时没有加载出来，记录仍保存在本机。</Text><Pressable onPress={() => void load()} style={styles.retry}><Text style={styles.retryText}>重新加载</Text></Pressable></View> : <ActivityIndicator color={readingTheme.accent} /> : <View style={[styles.card, { backgroundColor: readingTheme.surface }]}>
-        <HealthRow label="缺少坐标" value={report.missingCoordinates} detail="可在足迹地图中批量补点" onPress={() => router.push('/footprint-map' as Href)} />
-        <HealthRow label="疑似重复地点" value={report.duplicateSuggestions} detail="合并别名，避免同一地点重复点亮" onPress={() => router.push('/metadata' as Href)} />
+        <HealthRow label="缺少坐标" value={report.missingCoordinates} detail="在地点列表中逐条定位或批量补点" onPress={() => router.push({ pathname: '/footprint-map', params: { pending: '1' } } as Href)} />
+        <HealthRow label="疑似重复地点" value={report.duplicateSuggestions} detail="合并别名，避免同一地点重复点亮" onPress={() => router.push({ pathname: '/metadata', params: { duplicates: '1' } } as Href)} />
         <HealthRow label="地点名称过长" value={report.longLocationNames} detail="建议改为易读的简称" onPress={() => router.push('/metadata' as Href)} />
         <HealthRow label="有坐标但无名称" value={report.unnamedCoordinates} detail="不会显示在足迹地图中" last />
       </View>}

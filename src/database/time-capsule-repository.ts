@@ -1,6 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type { JournalMediaType } from '@/domain/journal';
 import { cleanupOrphanMediaMetadata, removableMedia } from './media-maintenance.ts';
+import { withWriteTransaction } from './write-transaction.ts';
 
 export type TimeCapsuleStatus = 'locked' | 'ready' | 'opened';
 export type TimeCapsule = {
@@ -62,21 +63,65 @@ export async function openTimeCapsule(db: SQLiteDatabase, id: string, now = new 
 }
 
 export async function deleteTimeCapsule(db: SQLiteDatabase, id: string, now = new Date()) {
-  await db.runAsync('UPDATE time_capsules SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', now.toISOString(), now.toISOString(), id);
+  await withWriteTransaction(db, async txn => {
+    await txn.runAsync('UPDATE time_capsules SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', now.toISOString(), now.toISOString(), id);
+    await txn.runAsync('DELETE FROM kv_store WHERE key = ?', REPLY_DRAFT + id);
+  });
 }
 
 export async function setTimeCapsuleNotification(db: SQLiteDatabase, id: string, enabled: boolean, now = new Date()) {
   await db.runAsync('UPDATE time_capsules SET notification_enabled = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', enabled ? 1 : 0, now.toISOString(), id);
 }
 
+// Local-only, deliberately outside both the journal draft list and backups.
+const REPLY_DRAFT = 'time-capsule-reply:';
+
+export async function readTimeCapsuleReplyDraft(db: SQLiteDatabase, capsuleId: string) {
+  const row = await db.getFirstAsync<{ value: string }>(
+    `SELECT value FROM kv_store WHERE key = ? AND EXISTS (
+      SELECT 1 FROM time_capsules WHERE id = ? AND opened_at <> '' AND deleted_at IS NULL
+    )`, REPLY_DRAFT + capsuleId, capsuleId,
+  );
+  return row?.value ?? null;
+}
+
+export async function saveTimeCapsuleReplyDraft(db: SQLiteDatabase, capsuleId: string, content: string) {
+  if (!content.trim()) {
+    await db.runAsync('DELETE FROM kv_store WHERE key = ?', REPLY_DRAFT + capsuleId);
+    return;
+  }
+  // A queued flush after navigation must never resurrect a deleted draft.
+  await db.runAsync(
+    `INSERT OR REPLACE INTO kv_store(key, value)
+     SELECT ?, ? FROM time_capsules WHERE id = ? AND opened_at <> '' AND deleted_at IS NULL`,
+    REPLY_DRAFT + capsuleId, content, capsuleId,
+  );
+}
+
+// Also called inside the restore transaction if a backup changes capsule state.
+export async function cleanupTimeCapsuleReplyDrafts(db: SQLiteDatabase) {
+  await db.runAsync(
+    `DELETE FROM kv_store WHERE key GLOB ? AND NOT EXISTS (
+      SELECT 1 FROM time_capsules WHERE id = substr(kv_store.key, ?) AND opened_at <> '' AND deleted_at IS NULL
+    )`, REPLY_DRAFT + '*', REPLY_DRAFT.length + 1,
+  );
+}
+
 export async function createTimeCapsuleReply(db: SQLiteDatabase, capsuleId: string, content: string, now = new Date()): Promise<string> {
   const value = content.trim();
   if (!value) throw new Error('capsule-reply-required');
-  const capsule = await db.getFirstAsync<{ opened_at: string | null }>('SELECT opened_at FROM time_capsules WHERE id = ? AND deleted_at IS NULL', capsuleId);
-  if (!capsule?.opened_at) throw new Error('capsule-not-opened');
   const id = createId();
   const createdAt = now.toISOString();
-  await db.runAsync('INSERT INTO time_capsule_replies (id, capsule_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', id, capsuleId, value, createdAt, createdAt);
+  await withWriteTransaction(db, async txn => {
+    const result = await txn.runAsync(
+      `INSERT INTO time_capsule_replies(id, capsule_id, content, created_at, updated_at)
+       SELECT ?, id, ?, ?, ? FROM time_capsules WHERE id = ? AND opened_at <> '' AND deleted_at IS NULL`,
+      id, value, createdAt, createdAt, capsuleId,
+    );
+    if (!result.changes) throw new Error('capsule-not-opened');
+    // Don't delete a newer edit that was saved while this reply was sending.
+    await txn.runAsync('DELETE FROM kv_store WHERE key = ? AND value = ?', REPLY_DRAFT + capsuleId, content);
+  });
   return id;
 }
 
@@ -88,15 +133,27 @@ export async function deleteTimeCapsuleReply(db: SQLiteDatabase, capsuleId: stri
   return result.changes > 0;
 }
 
-export async function addTimeCapsuleImages(db: SQLiteDatabase, capsuleId: string, images: { uri: string; width: number; height: number; mediaType: JournalMediaType; pairedVideoUri?: string | null; duration?: number | null; thumbnailUri?: string | null }[], now = new Date()) {
-  await db.withTransactionAsync(async () => {
-    for (const [index, image] of images.entries()) await db.runAsync('INSERT INTO time_capsule_images (id, capsule_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', createId(), capsuleId, image.uri, image.width, image.height, index, now.toISOString(), image.mediaType, image.pairedVideoUri ?? null, image.duration ?? null, image.thumbnailUri ?? null);
-  });
+type CapsuleImageInput = Omit<TimeCapsuleImage, 'id' | 'capsuleId' | 'sortOrder'>;
+
+// The composer already has a transaction spanning the letter, attachments and draft.
+export async function insertTimeCapsuleImages(db: SQLiteDatabase, capsuleId: string, images: CapsuleImageInput[], now: Date) {
+  for (const [index, image] of images.entries()) {
+    await db.runAsync(
+      `INSERT INTO time_capsule_images (id, capsule_id, uri, width, height, sort_order, created_at,
+        media_type, paired_video_uri, duration, thumbnail_uri) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      createId(), capsuleId, image.uri, image.width, image.height, index, now.toISOString(),
+      image.mediaType, image.pairedVideoUri, image.duration, image.thumbnailUri,
+    );
+  }
+}
+
+export async function addTimeCapsuleImages(db: SQLiteDatabase, capsuleId: string, images: CapsuleImageInput[], now = new Date()) {
+  await db.withTransactionAsync(() => insertTimeCapsuleImages(db, capsuleId, images, now));
 }
 
 export async function listDeletedTimeCapsules(db: SQLiteDatabase, now = new Date()): Promise<DeletedTimeCapsule[]> {
   const rows = await db.getAllAsync<CapsuleRow & { deleted_at: string }>('SELECT id, title, content, open_at, opened_at, created_at, updated_at, deleted_at, notification_enabled FROM time_capsules WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC');
-  return rows.map((row) => ({ ...mapCapsule({ ...row, opened_at: row.opened_at ?? now.toISOString() }, now), content: row.content, deletedAt: row.deleted_at }));
+  return rows.map((row) => ({ ...mapCapsule(row, now), deletedAt: row.deleted_at }));
 }
 
 export async function restoreTimeCapsule(db: SQLiteDatabase, id: string, now = new Date()) {
@@ -106,6 +163,9 @@ export async function restoreTimeCapsule(db: SQLiteDatabase, id: string, now = n
 
 export async function permanentlyDeleteTimeCapsule(db: SQLiteDatabase, id: string) {
   const rows = await db.getAllAsync<{ uri: string }>(`SELECT uri FROM time_capsule_images WHERE capsule_id = ? UNION ALL SELECT paired_video_uri AS uri FROM time_capsule_images WHERE capsule_id = ? AND paired_video_uri IS NOT NULL UNION ALL SELECT thumbnail_uri AS uri FROM time_capsule_images WHERE capsule_id = ? AND thumbnail_uri IS NOT NULL`, id, id, id);
+  await db.runAsync(`DELETE FROM kv_store WHERE key = ? AND NOT EXISTS (
+    SELECT 1 FROM time_capsules WHERE id = ? AND deleted_at IS NULL
+  )`, REPLY_DRAFT + id, id);
   const result = await db.runAsync('DELETE FROM time_capsules WHERE id = ? AND deleted_at IS NOT NULL', id);
   if (!result.changes) return [];
   await cleanupOrphanMediaMetadata(db).catch(() => undefined);
@@ -114,6 +174,7 @@ export async function permanentlyDeleteTimeCapsule(db: SQLiteDatabase, id: strin
 
 export async function cleanupExpiredTimeCapsules(db: SQLiteDatabase, retentionDays = 30) {
   if (!Number.isFinite(retentionDays) || retentionDays < 0) throw new Error('invalid retentionDays');
+  await cleanupTimeCapsuleReplyDrafts(db);
   const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString();
   const rows = await db.getAllAsync<{ uri: string }>(`SELECT i.uri FROM time_capsule_images i JOIN time_capsules c ON c.id = i.capsule_id WHERE c.deleted_at IS NOT NULL AND c.deleted_at < ?
     UNION ALL SELECT i.paired_video_uri AS uri FROM time_capsule_images i JOIN time_capsules c ON c.id = i.capsule_id WHERE c.deleted_at IS NOT NULL AND c.deleted_at < ? AND i.paired_video_uri IS NOT NULL

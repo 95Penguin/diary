@@ -5,9 +5,11 @@ import { writeEditState } from './edit-recovery.ts';
 import { createId, parseJsonArray } from './row-helpers.ts';
 import type { Entry, EntryInput, EntryVersion, FootprintEntry, JournalMediaType, JournalStats, MemoryEntryIndex, PendingFootprintEntry, PendingLocationGroup } from '@/domain/journal';
 import { findLocationDuplicates, type LocationDuplicateSuggestion } from '../utils/location-duplicates.ts';
+import { FOOTPRINT_CATEGORIES, footprintPoint } from '../utils/footprint.ts';
 import { cleanupOrphanMediaMetadata, deleteMediaMetadataForUris } from './media-maintenance.ts';
 import { publishJournalDataChange } from '../utils/journal-data-events.ts';
 import { attachFollowUps, type EntryRow, type EntryVersionRow, type TagRow } from './entry-rows.ts';
+import { withWriteTransaction } from './write-transaction.ts';
 
 // Preserve the public repository API for screens and backup consumers.
 export type { EntryFilterKind, EntryListFilter, EntryListFilters, EntryPageCursor } from './entry-filters.ts';
@@ -130,55 +132,53 @@ export async function listEntryFilterOptions(db: SQLiteDatabase): Promise<EntryF
   };
 }
 
+const pendingLocation = `deleted_at IS NULL AND location_name IS NOT NULL AND TRIM(location_name) != ''
+  AND (latitude IS NULL OR longitude IS NULL)`;
+export const PENDING_FOOTPRINT_PAGE_SIZE = 30;
+
+export async function listPendingFootprintEntries(
+  db: SQLiteDatabase, after?: Pick<PendingFootprintEntry, 'occurredAt' | 'id'>, search = '',
+): Promise<PendingFootprintEntry[]> {
+  const conditions = [pendingLocation];
+  const args: string[] = [];
+  if (search.trim()) {
+    conditions.push('instr(lower(location_name), lower(?)) > 0');
+    args.push(search.trim());
+  }
+  if (after) {
+    conditions.push('(julianday(occurred_at), id) < (julianday(?), ?)');
+    args.push(after.occurredAt, after.id);
+  }
+  const rows = await db.getAllAsync<PendingFootprintEntry>(
+    `SELECT id, substr(content, 1, 140) AS content, occurred_at AS occurredAt, location_name AS locationName
+     FROM entries WHERE ${conditions.join(' AND ')}
+     ORDER BY julianday(occurred_at) DESC, id DESC LIMIT ${PENDING_FOOTPRINT_PAGE_SIZE}`, args,
+  );
+  return rows.map(item => ({ ...item }));
+}
+
 export async function listFootprintEntries(db: SQLiteDatabase): Promise<{ entries: FootprintEntry[]; missingCoordinates: number; pendingEntries: PendingFootprintEntry[]; pendingGroups: PendingLocationGroup[] }> {
-  const [rows, missing, pendingRows, pendingGroupRows] = await Promise.all([
-    db.getAllAsync<{
-      id: string; content: string; occurred_at: string; location_name: string; latitude: number; longitude: number;
-    }>(
-      `SELECT id, content, occurred_at, location_name, latitude, longitude
+  const [entries, pendingEntries, pendingGroups] = await Promise.all([
+    db.getAllAsync<FootprintEntry>(
+      `SELECT id, substr(content, 1, 140) AS content, occurred_at AS occurredAt, location_name AS locationName, latitude, longitude
        FROM entries
        WHERE deleted_at IS NULL
          AND location_name IS NOT NULL AND TRIM(location_name) != ''
          AND latitude IS NOT NULL AND longitude IS NOT NULL
        ORDER BY occurred_at DESC`,
     ),
-    db.getFirstAsync<{ count: number }>(
-      `SELECT COUNT(*) AS count FROM entries
-       WHERE deleted_at IS NULL
-         AND location_name IS NOT NULL AND TRIM(location_name) != ''
-         AND (latitude IS NULL OR longitude IS NULL)`,
-    ),
-    db.getAllAsync<{
-      id: string; content: string; occurred_at: string; location_name: string;
-    }>(
-      `SELECT id, content, occurred_at, location_name
-       FROM entries
-       WHERE deleted_at IS NULL
-         AND location_name IS NOT NULL AND TRIM(location_name) != ''
-         AND (latitude IS NULL OR longitude IS NULL)
-       ORDER BY occurred_at DESC
-       LIMIT 6`,
-    ),
+    listPendingFootprintEntries(db),
     db.getAllAsync<{ location_name: string; count: number }>(
       `SELECT location_name, COUNT(*) AS count
-       FROM entries
-       WHERE deleted_at IS NULL
-         AND location_name IS NOT NULL AND TRIM(location_name) != ''
-         AND (latitude IS NULL OR longitude IS NULL)
+       FROM entries WHERE ${pendingLocation}
        GROUP BY location_name
-       ORDER BY count DESC, location_name COLLATE NOCASE`,
+       ORDER BY count DESC, location_name COLLATE NOCASE, location_name`,
     ),
   ]);
   return {
-    entries: rows.map((row) => ({
-      id: row.id, content: row.content, occurredAt: row.occurred_at, locationName: row.location_name,
-      latitude: row.latitude, longitude: row.longitude,
-    })),
-    missingCoordinates: missing?.count ?? 0,
-    pendingEntries: pendingRows.map((row) => ({
-      id: row.id, content: row.content, occurredAt: row.occurred_at, locationName: row.location_name,
-    })),
-    pendingGroups: pendingGroupRows.map((row) => ({ locationName: row.location_name, count: row.count })),
+    entries: entries.map(item => ({ ...item })), pendingEntries,
+    pendingGroups: pendingGroups.map(row => ({ locationName: row.location_name, count: row.count })),
+    missingCoordinates: pendingGroups.reduce((total, item) => total + item.count, 0),
   };
 }
 
@@ -208,7 +208,9 @@ export async function getLocationPageDetail(db: SQLiteDatabase, name: string): P
   if (latitude == null || longitude == null) return null;
   return {
     name: normalizedName,
-    address: savedDetail?.address || null,
+    address: savedDetail?.latitude != null && savedDetail.longitude != null
+      && footprintPoint(savedDetail.latitude, savedDetail.longitude) === footprintPoint(latitude, longitude)
+      ? savedDetail.address || null : null,
     latitude,
     longitude,
     category: savedDetail?.category ?? null,
@@ -231,7 +233,6 @@ export async function getFootprintViewPreferences(db: SQLiteDatabase): Promise<F
   if (!row) return fallback;
   try {
     const value = JSON.parse(row.value) as Partial<FootprintViewPreferences>;
-    const categories: (LocationCategory | null | undefined)[] = [null, '家', '学校', '工作', '旅行', '常去', '想再去'];
     const camera = value.camera
       && Number.isFinite(value.camera.latitude) && Math.abs(value.camera.latitude) <= 90
       && Number.isFinite(value.camera.longitude) && Math.abs(value.camera.longitude) <= 180
@@ -241,7 +242,7 @@ export async function getFootprintViewPreferences(db: SQLiteDatabase): Promise<F
       viewMode: value.viewMode === 'list' ? 'list' : 'map',
       sort: value.sort === 'visits' ? 'visits' : 'recent',
       favoriteOnly: value.favoriteOnly === true,
-      category: categories.includes(value.category) ? value.category ?? null : null,
+      category: value.category && FOOTPRINT_CATEGORIES.includes(value.category) ? value.category : null,
       camera,
     };
   } catch {
@@ -292,29 +293,40 @@ export async function isNewFootprintLocation(
 
 type LocationCoordinatesUpdate = { locationName: string; latitude: number; longitude: number };
 
-export async function applyCoordinatesToLocations(db: SQLiteDatabase, updates: LocationCoordinatesUpdate[]) {
+export async function applyCoordinatesToLocations(
+  db: SQLiteDatabase, updates: LocationCoordinatesUpdate[],
+  options: { includeDrafts?: boolean; cancelled?: () => boolean } = {},
+) {
   for (const update of updates) {
+    if (!update.locationName.trim()) throw new Error('无效地点名称');
     if (!Number.isFinite(update.latitude) || !Number.isFinite(update.longitude) || Math.abs(update.latitude) > 90 || Math.abs(update.longitude) > 180) {
       throw new Error('无效地点坐标');
     }
   }
-  if (!updates.length) return;
+  const changed = { entries: 0, drafts: 0 };
+  if (!updates.length) return changed;
   const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
+  await withWriteTransaction(db, async txn => {
     for (const update of updates) {
-      await db.runAsync(
+      if (options.cancelled?.()) throw new Error('backfill-cancelled');
+      const entries = await txn.runAsync(
         `UPDATE entries SET latitude = ?, longitude = ?, updated_at = ?
          WHERE deleted_at IS NULL AND location_name = ? AND (latitude IS NULL OR longitude IS NULL)`,
         update.latitude, update.longitude, now, update.locationName,
       );
-      await db.runAsync(
+      changed.entries += entries.changes;
+      if (options.includeDrafts === false) continue;
+      const drafts = await txn.runAsync(
         `UPDATE drafts SET latitude = ?, longitude = ?, updated_at = ?
          WHERE location_name = ? AND (latitude IS NULL OR longitude IS NULL)`,
         update.latitude, update.longitude, now, update.locationName,
       );
+      changed.drafts += drafts.changes;
     }
+    if (options.cancelled?.()) throw new Error('backfill-cancelled');
   });
-  publishJournalDataChange('entries', 'metadata', 'drafts');
+  if (changed.entries || changed.drafts) publishJournalDataChange('entries', 'metadata', 'drafts');
+  return changed;
 }
 
 export async function applyCoordinatesToLocation(
@@ -721,17 +733,16 @@ export async function clearCoordinatesForLocation(db: SQLiteDatabase, name: stri
   const normalized = name.trim();
   if (!normalized) return;
   const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
-    const txn = db;
+  await withWriteTransaction(db, async txn => {
     await txn.runAsync('UPDATE entries SET latitude = NULL, longitude = NULL, updated_at = ? WHERE deleted_at IS NULL AND location_name = ?', now, normalized);
     await txn.runAsync('UPDATE drafts SET latitude = NULL, longitude = NULL, updated_at = ? WHERE location_name = ?', now, normalized);
+    const catalog = await getMetadataCatalog(txn);
+    const detail = catalog.locationDetails[normalized];
+    if (detail) {
+      catalog.locationDetails[normalized] = { ...detail, latitude: null, longitude: null, address: normalized };
+      await saveMetadataCatalog(txn, catalog);
+    }
   });
-  const catalog = await getMetadataCatalog(db);
-  if (catalog.locationDetails[normalized]) {
-    catalog.locationDetails[normalized].latitude = null;
-    catalog.locationDetails[normalized].longitude = null;
-  }
-  await saveMetadataCatalog(db, catalog);
   publishJournalDataChange('entries', 'metadata', 'drafts');
 }
 

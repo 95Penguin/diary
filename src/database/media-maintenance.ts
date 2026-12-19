@@ -3,11 +3,16 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { parseJsonArray } from './row-helpers.ts';
 import type { DraftImage } from '@/domain/journal';
 import { includePendingMedia } from './edit-recovery.ts';
+import { readCapsuleDraft } from './time-capsule-draft.ts';
 import { publishJournalDataChange } from '../utils/journal-data-events.ts';
 
 export async function listReferencedMediaUris(db: SQLiteDatabase): Promise<string[]> {
   const referenced = new Set<string>();
   await includePendingMedia(db, referenced);
+  const capsule = await readCapsuleDraft(db);
+  for (const image of capsule?.images ?? []) {
+    for (const uri of [image.uri, image.pairedVideoUri, image.thumbnailUri]) if (uri) referenced.add(uri);
+  }
   const rows = await db.getAllAsync<{ uri: string | null }>(
     `SELECT uri FROM entry_images
      UNION SELECT paired_video_uri AS uri FROM entry_images

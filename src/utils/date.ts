@@ -44,6 +44,15 @@ export function toLocalDateTimeInput(iso: string) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+// Keep the local time, clipping the day when a shorter month has no such date.
+export function capsuleOpenValue(months: number, now = new Date()) {
+  const target = new Date(now);
+  target.setMonth(now.getMonth() + months, 1);
+  const last = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(now.getDate(), last));
+  return toLocalDateTimeInput(target.toISOString());
+}
+
 export function parseLocalDateTime(value: string) {
   const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$/);
   if (!match) return null;

@@ -1,8 +1,8 @@
 import { PageHeader } from '@/components/ui/page-header';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -31,6 +31,7 @@ const EMPTY_USAGE: MetadataUsage = { tags: [], locations: [] };
 
 export default function MetadataScreen() {
   const db = useSQLiteContext();
+  const duplicatesOnly = useLocalSearchParams<{ duplicates?: string }>().duplicates === '1';
   const { readingTheme } = useAppPreferences();
   const [usage, setUsage] = useState(EMPTY_USAGE);
   const [editing, setEditing] = useState<PendingEdit | null>(null);
@@ -40,28 +41,44 @@ export default function MetadataScreen() {
   const [duplicates, setDuplicates] = useState<LocationDuplicateSuggestion[]>([]);
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
   const [duplicatesChecked, setDuplicatesChecked] = useState(false);
+  const checking = useRef(false);
+  const started = useRef(false);
   const [merging, setMerging] = useState<{ suggestion: LocationDuplicateSuggestion; keep: string } | null>(null);
 
   const load = useCallback(async () => {
     setUsage(await listMetadataUsage(db));
   }, [db]);
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   function beginRename(kind: MetadataKind, item: MetadataUsageItem) {
     setEditValue(item.value);
     setEditing({ kind, item });
   }
 
-  async function checkDuplicates() {
-    if (checkingDuplicates) return;
+  const checkDuplicates = useCallback(async () => {
+    if (checking.current) return;
+    checking.current = true;
     setCheckingDuplicates(true);
     try {
       setDuplicates(await listLocationDuplicateSuggestions(db));
       setDuplicatesChecked(true);
     } catch {
       setNotice('重复地点暂时无法检查，请稍后重试。');
-    } finally { setCheckingDuplicates(false); }
-  }
+    } finally {
+      checking.current = false;
+      setCheckingDuplicates(false);
+    }
+  }, [db]);
+
+  useFocusEffect(useCallback(() => {
+    if (!duplicatesOnly) {
+      started.current = false;
+      void load();
+    } else if (!started.current) {
+      // The map shortcut does not need to load or mount the full metadata catalog.
+      started.current = true;
+      void checkDuplicates();
+    }
+  }, [duplicatesOnly, load, checkDuplicates]));
 
   function beginAdd(kind: MetadataKind) {
     setEditValue('');
@@ -100,13 +117,14 @@ export default function MetadataScreen() {
     const remove = suggestion.first.name === keep ? suggestion.second.name : suggestion.first.name;
     await renameLocationEverywhere(db, remove, keep);
     setMerging(null);
-    await load();
+    setDuplicates([]);
+    await Promise.all([checkDuplicates(), duplicatesOnly ? undefined : load()]);
   }
 
   return <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <PageHeader title="标签与地点" />
+    <PageHeader title={duplicatesOnly ? '重复地点检查' : '标签与地点'} />
     <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-      <MetadataSection
+      {!duplicatesOnly && <MetadataSection
         title="标签"
         emptyText="记录时添加的标签会出现在这里"
         items={usage.tags}
@@ -116,18 +134,36 @@ export default function MetadataScreen() {
         onRename={(item) => beginRename('tag', item)}
         onTogglePinned={(item) => void togglePinned('tag', item)}
         onDelete={(item) => setDeleting({ kind: 'tag', item })}
-      />
-      <View style={styles.duplicateCheckRow}><View><Text style={[styles.sectionTitle, { color: readingTheme.text }]}>重复地点检查</Text><Text style={[styles.sectionCount, { color: readingTheme.secondary }]}>{duplicatesChecked ? duplicates.length ? `发现 ${duplicates.length} 组` : '没有发现疑似重复地点' : '需要时再进行本地检测'}</Text></View><CompactPillButton disabled={checkingDuplicates} onPress={() => void checkDuplicates()} style={[styles.addButton, { backgroundColor: readingTheme.surface }]}>{checkingDuplicates ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={[styles.addText, { color: readingTheme.accent }]}>{duplicatesChecked ? '重新检查' : '开始检查'}</Text>}</CompactPillButton></View>
+      />}
+      <View style={styles.duplicateCheckRow}>
+        <View style={styles.checkCopy}>
+          {!duplicatesOnly && <Text style={[styles.sectionTitle, { color: readingTheme.text }]}>重复地点检查</Text>}
+          <Text accessibilityLiveRegion="polite" style={[styles.sectionCount, { color: readingTheme.secondary }]}>
+            {checkingDuplicates ? '正在检查地点…' : duplicatesChecked
+              ? duplicates.length ? `发现 ${duplicates.length} 组疑似重复地点` : '没有发现疑似重复地点'
+              : '需要时再进行本地检测'}
+          </Text>
+        </View>
+        <CompactPillButton disabled={checkingDuplicates} onPress={() => void checkDuplicates()}
+          style={[styles.addButton, { backgroundColor: readingTheme.surface }]}>
+          {checkingDuplicates ? <ActivityIndicator size="small" color={colors.primary} />
+            : <Text style={[styles.addText, { color: readingTheme.accent }]}>{duplicatesChecked ? '重新检查' : '开始检查'}</Text>}
+        </CompactPillButton>
+      </View>
       {duplicates.length ? <View style={styles.duplicateSection}>
-        <View style={styles.duplicateHeading}><Text style={[styles.sectionTitle, { color: readingTheme.text }]}>疑似重复地点</Text><Text style={[styles.sectionCount, { color: readingTheme.secondary }]}>本地检测 · {duplicates.length} 组</Text></View>
         <Text style={[styles.duplicateHint, { color: readingTheme.secondary }]}>只有确认后才会合并。坐标和记录正文不会删除。</Text>
-        {duplicates.map((suggestion) => <View key={`${suggestion.first.name}|${suggestion.second.name}`} style={[styles.duplicateCard, { backgroundColor: readingTheme.surface }]}>
+        {duplicates.map((suggestion) => <View key={JSON.stringify([suggestion.first.name, suggestion.second.name])} style={[styles.duplicateCard, { backgroundColor: readingTheme.surface }]}>
           <View style={styles.duplicateNames}><Text numberOfLines={1} style={[styles.duplicateName, { color: readingTheme.text }]}>{suggestion.first.name} · {suggestion.first.count} 条</Text><Text style={[styles.duplicateSwap, { color: readingTheme.accent }]}>⇄</Text><Text numberOfLines={1} style={[styles.duplicateName, { color: readingTheme.text }]}>{suggestion.second.name} · {suggestion.second.count} 条</Text></View>
           <Text style={[styles.duplicateReason, { color: readingTheme.secondary }]}>{suggestion.reason} · 相距约 {suggestion.distanceMeters < 1000 ? `${suggestion.distanceMeters} 米` : `${(suggestion.distanceMeters / 1000).toFixed(1)} 公里`}</Text>
-          <View style={styles.duplicateActions}><Pressable onPress={() => setMerging({ suggestion, keep: suggestion.first.name })}><Text style={[styles.mergeAction, { color: readingTheme.accent }]}>保留“{suggestion.first.name}”</Text></Pressable><Pressable onPress={() => setMerging({ suggestion, keep: suggestion.second.name })}><Text style={[styles.mergeAction, { color: readingTheme.accent }]}>保留“{suggestion.second.name}”</Text></Pressable></View>
+          <View style={styles.duplicateActions}>
+            {[suggestion.first, suggestion.second].map(({ name }) => <Pressable key={name} accessibilityRole="button"
+              style={styles.keepButton} disabled={checkingDuplicates} onPress={() => setMerging({ suggestion, keep: name })}>
+              <Text style={[styles.mergeAction, { color: readingTheme.accent }]}>保留“{name}”</Text>
+            </Pressable>)}
+          </View>
         </View>)}
       </View> : null}
-      <MetadataSection
+      {!duplicatesOnly && <MetadataSection
         title="地点"
         emptyText="使用过的地点会出现在这里；重命名可设置别名或合并同名地点"
         items={usage.locations}
@@ -137,7 +173,7 @@ export default function MetadataScreen() {
         onRename={(item) => beginRename('location', item)}
         onTogglePinned={(item) => void togglePinned('location', item)}
         onDelete={(item) => setDeleting({ kind: 'location', item })}
-      />
+      />}
     </ScrollView>
 
     <Modal visible={Boolean(editing)} transparent animationType="fade" onRequestClose={() => setEditing(null)}>
@@ -166,7 +202,7 @@ export default function MetadataScreen() {
       ]}
     />
     <AppDialog visible={Boolean(notice)} title="操作未完成" message={notice ?? ''} onClose={() => setNotice(null)} actions={[{ label: '知道了', tone: 'primary', onPress: () => setNotice(null) }]} />
-    <AppDialog visible={Boolean(merging)} title="合并这两个地点？" message={merging ? `将把“${merging.suggestion.first.name === merging.keep ? merging.suggestion.second.name : merging.suggestion.first.name}”合并到“${merging.keep}”。相关记录以后会统一显示为“${merging.keep}”。` : ''} onClose={() => setMerging(null)} actions={[{ label: '取消', onPress: () => setMerging(null) }, { label: '确认合并', tone: 'primary', onPress: confirmMerge }]} />
+    <AppDialog visible={Boolean(merging)} title="合并这两个地点？" message={merging ? `将把“${merging.suggestion.first.name === merging.keep ? merging.suggestion.second.name : merging.suggestion.first.name}”合并到“${merging.keep}”。所有同名记录（含回收站）和草稿都会改为“${merging.keep}”，正文和坐标不变。` : ''} onClose={() => setMerging(null)} actions={[{ label: '取消', onPress: () => setMerging(null) }, { label: '确认合并', tone: 'primary', onPress: confirmMerge }]} />
   </SafeAreaView>;
 }
 
@@ -208,10 +244,11 @@ const styles = StyleSheet.create({
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.md, marginBottom: spacing.sm },
   sectionTitle: { fontFamily: fonts.serif, fontSize: 15, fontWeight: '600' }, sectionCount: { marginTop: 2, fontSize: 11 },
   duplicateCheckRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.lg, marginBottom: spacing.sm },
-  duplicateSection: { marginTop: spacing.md }, duplicateHeading: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }, duplicateHint: { marginTop: 3, marginBottom: spacing.sm, fontSize: 11, lineHeight: 17 },
+  checkCopy: { flex: 1, marginRight: spacing.sm },
+  duplicateSection: { marginTop: spacing.xs }, duplicateHint: { marginTop: 3, marginBottom: spacing.sm, fontSize: 11, lineHeight: 17 },
   duplicateCard: { marginBottom: spacing.sm, padding: spacing.md, borderRadius: radii.md }, duplicateNames: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   duplicateName: { flex: 1, fontSize: 12, fontWeight: '700' }, duplicateSwap: { color: colors.primary, fontSize: 13 }, duplicateReason: { marginTop: spacing.xs, fontSize: 11 },
-  duplicateActions: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md, marginTop: spacing.md }, mergeAction: { minHeight: 36, color: colors.primary, fontSize: 11, fontWeight: '700' },
+  duplicateActions: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md, marginTop: spacing.md }, keepButton: { flex: 1, minHeight: 44, justifyContent: 'center' }, mergeAction: { color: colors.primary, fontSize: 11, fontWeight: '700' },
   addButton: { paddingHorizontal: spacing.sm }, addText: { color: colors.primary, fontSize: 10, fontWeight: '700' },
   card: { overflow: 'hidden', borderRadius: radii.md },
   itemRow: { minHeight: 54, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth },

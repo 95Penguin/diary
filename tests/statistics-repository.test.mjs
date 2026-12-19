@@ -55,6 +55,46 @@ test('period ranges use local natural week, month and year boundaries', () => {
   assert.equal(new Date(year.end).getFullYear(), 2027);
 });
 
+test('week and month compare the same local days and keep the full chart axis', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  for (let day = 1; day <= 35; day++) {
+    await insertEntry(db, { id: 'day-' + day, occurredAt: localIso(2026, 5, day) });
+  }
+  const asOf = new Date(2026, 5, 3, 9);
+  for (const period of ['week', 'month']) {
+    const { current, previous, comparison } = await getStatisticsOverview(db, {
+      period, anchor: new Date(2026, 5, 1), asOf,
+    });
+    assert.equal(current.totals.entries, 3);
+    assert.equal(previous.totals.entries, 3);
+    assert.equal(comparison.entries.difference, 0);
+    assert.equal(current.range.end, localIso(2026, 6, 4, 0));
+    assert.equal(previous.range.end, localIso(2026, 5, period === 'week' ? 28 : 4, 0));
+    assert.equal(current.trend.length, period === 'week' ? 7 : 30);
+    assert.equal(current.trend[3].entries, 0);
+  }
+  const historical = await getStatisticsOverview(db, { period: 'month', anchor: new Date(2026, 4, 1), asOf });
+  assert.equal(historical.current.totals.entries, 31);
+  assert.equal(historical.previous.range.end, localIso(2026, 5, 1, 0));
+});
+
+test('current comparisons clamp to February and follow Monday across the new year', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  for (const year of [2024, 2025]) {
+    const march = await getStatisticsOverview(db, { period: 'month', asOf: new Date(year, 2, 30) });
+    assert.equal(march.previous.range.end, localIso(year, 3, 1, 0));
+    assert.equal(march.current.range.end, localIso(year, 3, 31, 0));
+  }
+  const week = await getStatisticsOverview(db, { period: 'week', anchor: new Date(2025, 11, 29), asOf: new Date(2026, 0, 1) });
+  assert.equal(week.current.range.end, localIso(2026, 1, 2, 0));
+  assert.equal(week.previous.range.end, localIso(2025, 12, 26, 0));
+  const sunday = await getStatisticsOverview(db, { period: 'week', asOf: new Date(2026, 2, 8, 12) });
+  assert.equal(sunday.current.range.end, localIso(2026, 3, 9, 0));
+  assert.equal(sunday.previous.range.end, localIso(2026, 3, 2, 0));
+});
+
 test('monthly overview aggregates totals, rankings, trend and previous comparison', async (t) => {
   const db = await setup();
   t.after(() => db.close());
