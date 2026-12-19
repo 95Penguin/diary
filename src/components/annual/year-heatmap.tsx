@@ -5,7 +5,7 @@ import { useAppPreferences } from '@/preferences/app-preferences';
 import { radii, spacing } from '@/theme/tokens';
 import { localDateKey } from '@/utils/entry-time-range';
 import { buildHeatmapGrid } from '@/utils/memory-insights';
-import { viewRecords } from '@/components/annual/record-search';
+import { viewRecords, viewDay } from '@/components/annual/record-search';
 
 const WEEK_WIDTH = 11;
 type Props = {
@@ -79,7 +79,7 @@ export const YearHeatmap = memo(function YearHeatmap({ data, year, today = new D
                 return (
                   <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: active }}
                     accessibilityLabel={`${year}年${date.getMonth() + 1}月${date.getDate()}日，${count}条记录`}
-                    onPress={() => setSelected(date)} style={styles.target}>{cell}</Pressable>
+                    onPress={() => active ? viewDay(key) : setSelected(date)} accessibilityHint={active ? '打开日期详情' : '点选后可再点一次查看日期详情'} style={styles.target}>{cell}</Pressable>
                 );
               })}
             </View>)}
@@ -88,12 +88,17 @@ export const YearHeatmap = memo(function YearHeatmap({ data, year, today = new D
       </ScrollView>
       <View style={styles.legend}>
         {selectedDay && selectedCount > 0
-          ? <Pressable style={styles.hint} hitSlop={5} accessibilityRole="button" onPress={() => viewRecords(selectedDay)}>
+          ? <View style={[styles.hint, styles.actions]}>
+            <Pressable hitSlop={5} accessibilityRole="button" onPress={() => viewRecords(selectedDay)}>
               <Text style={[styles.link, { color: readingTheme.accent }]}>
                 {selectedDay.getMonth() + 1}月{selectedDay.getDate()}日 · 查看 {selectedCount} 条 ›
               </Text>
             </Pressable>
-          : <Text style={[styles.hint, styles.label, { color: readingTheme.secondary }]}>点按色块查看当天记录</Text>}
+            <Pressable hitSlop={5} accessibilityRole="button" onPress={() => viewDay(localDateKey(selectedDay))}>
+              <Text style={[styles.link, { color: readingTheme.accent }]}>日期详情 ›</Text>
+            </Pressable>
+          </View>
+          : <Text style={[styles.hint, styles.label, { color: readingTheme.secondary }]}>点按选中，再点看详情</Text>}
         <View style={styles.scale}>
           <Text style={[styles.label, { color: readingTheme.secondary }]}>少</Text>
           {levels.map((backgroundColor, index) => <View key={index} style={[styles.cell, { backgroundColor }]} />)}
@@ -112,6 +117,7 @@ const styles = StyleSheet.create({
   target: { width: WEEK_WIDTH, height: WEEK_WIDTH, alignItems: 'center', justifyContent: 'center' },
   cell: { width: 8, height: 8, borderRadius: 2 },
   legend: { minHeight: 24, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },
   hint: { flexGrow: 1, flexShrink: 1 },
   link: { fontSize: 11, fontWeight: '600' },
   scale: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginLeft: 'auto' },

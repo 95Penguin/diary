@@ -14,7 +14,7 @@ type Footprints = Awaited<ReturnType<typeof listFootprintEntries>> & {
   preferences: Record<string, LocationMapPreference>;
 };
 
-export function useFootprints(fromHealth: boolean) {
+export function useFootprints(fromHealth: boolean, fromReview: boolean) {
   const db = useSQLiteContext();
   const revision = useJournalDataRevision(['entries', 'metadata']);
   const [data, setData] = useState<Footprints>();
@@ -35,15 +35,15 @@ export function useFootprints(fromHealth: boolean) {
     ]).then(([result, preferences, initial]) => {
       if (!active) return;
       loaded.current = { revision, attempt };
-      if (initial) setView(fromHealth
-        ? { ...initial, viewMode: 'list', category: null, favoriteOnly: false, camera: null }
+      if (initial) setView(fromHealth || fromReview
+        ? { ...initial, viewMode: fromHealth ? 'list' : 'map', category: null, favoriteOnly: false, camera: null }
         : initial);
       setData({ ...result, preferences });
     }).catch(() => {
       if (active) setFailed(true);
     });
     return () => { active = false; };
-  }, [db, revision, busy, attempt, fromHealth]));
+  }, [db, revision, busy, attempt, fromHealth, fromReview]));
 
   useFocusEffect(useCallback(() => {
     if (view?.viewMode !== 'list' || busy || duplicates?.revision === revision) return;
@@ -68,11 +68,11 @@ export function useFootprints(fromHealth: boolean) {
     setView(previous => previous && ({ ...previous, ...change }));
   }, []);
   useEffect(() => {
-    if (!view || fromHealth) return;
+    if (!view || fromHealth || fromReview) return;
     pending.current = view;
     const timer = setTimeout(flush, 300);
     return () => clearTimeout(timer);
-  }, [view, flush, fromHealth]);
+  }, [view, flush, fromHealth, fromReview]);
 
   return {
     data, view, update, busy, setBusy, failed, retry: () => setAttempt(n => n + 1),

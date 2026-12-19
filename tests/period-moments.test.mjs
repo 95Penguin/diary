@@ -109,7 +109,7 @@ test('hidden and deleted records never surface, including via follow-ups on othe
   assert.equal(moments.length, 2);
   assert.equal(moments[0].id, 'visible');
   assert.deepEqual(moments[1], {
-    key: '2024-02-08', id: 'parent', kind: 'followUp', occurredAt: at(8, 10),
+    key: '2024-02-08', id: 'parent', kind: 'followUp', followUpId: 'latest', occurredAt: at(8, 10),
     favorite: false, media: 0, thumbnail: null, content: '续'.repeat(160),
   });
   assert.deepEqual(await getPeriodMoments(db, week), []);

@@ -9,12 +9,13 @@ type NumberWheelColumnProps = {
   values: number[];
   selected: number;
   suffix: string;
+  format?: (value: number) => string;
   visibleRows?: number;
   onPreview?: (value: number) => void;
   onSelect: (value: number) => void;
 };
 
-export function NumberWheelColumn({ values, selected, suffix, visibleRows = 4, onPreview, onSelect }: NumberWheelColumnProps) {
+export function NumberWheelColumn({ values, selected, suffix, format, visibleRows = 4, onPreview, onSelect }: NumberWheelColumnProps) {
   const { readingTheme } = useAppPreferences();
   const ref = useRef<ScrollView>(null);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -46,7 +47,7 @@ export function NumberWheelColumn({ values, selected, suffix, visibleRows = 4, o
     <ScrollView
       ref={ref}
       accessibilityRole="adjustable"
-      accessibilityValue={{ text: `${selected}${suffix}` }}
+      accessibilityValue={{ text: format ? format(selected) : `${selected}${suffix}` }}
       accessibilityActions={[{ name: 'increment', label: '下一个' }, { name: 'decrement', label: '上一个' }]}
       nestedScrollEnabled
       onAccessibilityAction={(event) => {
@@ -84,7 +85,7 @@ export function NumberWheelColumn({ values, selected, suffix, visibleRows = 4, o
             styles.text,
             { color: value === selected ? readingTheme.text : readingTheme.secondary },
             value === selected && styles.selectedText,
-          ]}>{value}{suffix}</Text>
+          ]}>{format ? format(value) : value + suffix}</Text>
         </Pressable>
       ))}
     </ScrollView>

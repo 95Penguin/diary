@@ -4,6 +4,7 @@ import type { AnnualMonthMoment } from './annual-highlights.ts';
 import { statisticsFilter, type StatisticsRange } from './statistics-range.ts';
 
 export type PeriodMoment = AnnualMonthMoment & {
+  followUpId?: string;
   kind: 'entry' | 'followUp';
   thumbnail: AnnualMonthMoment['thumbnail'];
 };
@@ -39,7 +40,7 @@ export async function getPeriodMoments(db: SQLiteDatabase, range: StatisticsRang
       FROM candidates c
       WHERE NOT EXISTS (SELECT 1 FROM memory_suppressed_entries m WHERE m.entry_id = c.id)
     )
-    SELECT r.day AS key, r.id, r.stamp AS occurredAt, r.favorite,
+    SELECT r.day AS key, r.id, r.reply_id AS followUpId, r.stamp AS occurredAt, r.favorite,
       CASE WHEN r.reply_id IS NULL THEN 'entry' ELSE 'followUp' END AS kind,
       CASE WHEN r.reply_id IS NULL THEN substr(e.content, 1, 160) ELSE substr(f.content, 1, 160) END AS content,
       CASE WHEN r.reply_id IS NULL THEN (SELECT COUNT(*) FROM entry_images a WHERE a.entry_id = r.id)
@@ -55,8 +56,9 @@ export async function getPeriodMoments(db: SQLiteDatabase, range: StatisticsRang
     WHERE r.position = 1 ORDER BY r.day
   `, [...entries.params, ...followUps.params]);
 
-  return rows.map(({ favorite, uri, mediaType, pairedVideoUri, duration, thumbnailUri, ...moment }) => ({
+  return rows.map(({ followUpId, favorite, uri, mediaType, pairedVideoUri, duration, thumbnailUri, ...moment }) => ({
     ...moment,
+    ...(followUpId && { followUpId }),
     favorite: Boolean(favorite),
     thumbnail: uri && mediaType ? { uri, mediaType, pairedVideoUri, duration, thumbnailUri } : null,
   }));

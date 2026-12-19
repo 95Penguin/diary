@@ -1,3 +1,4 @@
+import type { EntryDateRange } from './entry-time-range.ts';
 import type { TimePixelSnapshot, TimePixelSettings, TimePixelUnit, TimePixelRange } from '../database/time-pixel-repository.ts';
 
 export type PixelGroup = {
@@ -163,8 +164,8 @@ function buildAggregateGroups(start: string, end: string, today: string, unit: E
   return { groups, totals, recordedDays, elapsedDays, futureDays, bounds: { start, end } };
 }
 
-export function buildPixelGroups(snapshot: TimePixelSnapshot, settings: TimePixelSettings, today: string) {
-  const { start, end } = rangeBounds(settings, today);
+export function buildPixelGroups(snapshot: TimePixelSnapshot, settings: TimePixelSettings, today: string, focus?: EntryDateRange | null) {
+  const { start, end } = focus ?? rangeBounds(settings, today);
   const elapsedEnd = end < today ? end : today;
   const assignments = start <= elapsedEnd
     ? effectiveRanges(snapshot.ranges.filter((range) => range.kind === settings.colorMode), start, elapsedEnd)
@@ -200,4 +201,30 @@ export function buildPixelSections(groups: PixelGroup[], unit: TimePixelUnit, co
     title: key === 'overview' ? '年份总览' : `${key}年`,
     data: Array.from({ length: Math.ceil(items.length / columns) }, (_, index) => items.slice(index * columns, (index + 1) * columns)),
   }));
+}
+
+export function pixelDistribution(categories: TimePixelSnapshot['categories'], totals: Map<string, number>, elapsed: number) {
+  const sorted = categories.map(category => ({ ...category, days: totals.get(category.id) ?? 0 }))
+    .filter(item => item.days > 0).sort((a, b) => b.days - a.days || a.name.localeCompare(b.name, 'zh-CN'));
+  return sorted.map(item => ({
+    ...item, percent: elapsed > 0 ? Math.round(item.days * 1000 / elapsed) / 10 : 0,
+  }));
+}
+
+export function pixelGridRows(groups: PixelGroup[], unit: TimePixelUnit, columns: number, calendar: boolean) {
+  if (unit !== 'day') return buildPixelSections(groups, unit, columns);
+  const sections = buildPixelSections(groups, unit, columns);
+  return sections.map(section => {
+    const rows: PixelGroup[][] = [];
+    let current: PixelGroup[] = [];
+    for (const group of section.data.flat()) {
+      const month = group.startDate.slice(0, 7);
+      const first = current[0]?.startDate;
+      if (current.length && (month !== first.slice(0, 7) || current.length === columns ||
+        (calendar && new Date(group.startDate + 'T12:00:00').getDay() === 1))) current = [];
+      if (!current.length) rows.push(current);
+      current.push(group);
+    }
+    return { ...section, data: rows };
+  });
 }

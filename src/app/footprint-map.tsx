@@ -19,6 +19,7 @@ import { useLocalDay } from '@/hooks/use-local-day';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { radii, spacing } from '@/theme/tokens';
 import { wgs84ToGcj02 } from '@/utils/china-coordinates';
+import { reviewRange } from '@/utils/review-navigation';
 import { parseLocalDateKey } from '@/utils/entry-time-range';
 import { FOOTPRINT_CATEGORIES, type FootprintPlace } from '@/utils/footprint';
 import { footprintTimeLabel, footprintTimeRange, type FootprintTime } from '@/utils/footprint-time';
@@ -26,11 +27,12 @@ import { footprintLocationParams, footprintStats, mappedPlaces, matchingPlaces, 
 
 export default function FootprintMapScreen() {
   const { readingTheme: theme } = useAppPreferences();
-  const fromHealth = useLocalSearchParams<{ pending?: string }>().pending === '1';
-  const { data, view, update, busy, setBusy, failed, retry, duplicateCount } = useFootprints(fromHealth);
+  const params = useLocalSearchParams<{ pending?: string; time?: string }>();
   const todayKey = useLocalDay();
+  const requested = reviewRange(params.time, todayKey);
+  const { data, view, update, busy, setBusy, failed, retry, duplicateCount } = useFootprints(params.pending === '1', !!requested);
   const today = useMemo(() => parseLocalDateKey(todayKey)!, [todayKey]);
-  const [time, setTime] = useState<FootprintTime>({ kind: 'all' });
+  const [time, setTime] = useState<FootprintTime>(() => requested ? { kind: 'range', ...requested } : { kind: 'all' });
   const [pickingTime, setPickingTime] = useState(false);
   const [query, setQuery] = useState('');
   const [focusedId, setFocusedId] = useState<string>();

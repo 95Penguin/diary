@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { summaryRoute } from '@/utils/review-navigation';
 import { viewRecords } from '@/components/annual/record-search';
 import { MediaThumbnail } from '@/components/media-view';
 import { SectionTitle } from '@/components/ui/settings';
@@ -21,7 +22,7 @@ export function Moment({ item }: { item: AnnualMonthMoment | AnnualReviewMoment 
   const details = [daily ? formatTime(item.occurredAt) : monthDay(dateKey(item.occurredAt)), 'characters' in item && item.characters + ' 字',
     item.media > 0 && item.media + ' 个媒体'].filter(Boolean).join(' · ');
   return <Pressable accessibilityRole="button" accessibilityHint="打开日记原文"
-    onPress={() => router.push({ pathname: '/entry/[id]', params: { id: item.id } })}
+    onPress={() => router.push({ pathname: '/entry/[id]', params: { id: item.id, ...(daily && item.followUpId ? { followUpId: item.followUpId } : {}) } })}
     style={({ pressed }) => [styles.moment, pressed && styles.pressed]}>
     <View style={styles.copy}>
       <View style={styles.row}>
@@ -100,6 +101,9 @@ export function ReviewMonths({ current, moments }: { current: StatisticsSnapshot
       </Text>}
       <View style={[styles.row, styles.monthFooter, { borderTopColor: theme.border }]}>
         <Text style={[styles.caption, { color: theme.secondary }]}>{month.followUps} 条后续 · {month.media} 个媒体</Text>
+        <Pressable accessibilityRole="button" onPress={() => router.push(summaryRoute('month', month.key + '-01'))} style={styles.all}>
+          <Text style={[styles.link, { color: theme.accent }]}>月总结 ›</Text>
+        </Pressable>
         {month.entries > 0 && <Pressable accessibilityRole="button" onPress={() => viewRecords(month.start, month.end)}
           style={({ pressed }) => [styles.all, pressed && styles.pressed]}>
           <Text style={[styles.link, { color: theme.accent }]}>查看 {month.month} 月记录 ›</Text>

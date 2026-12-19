@@ -1,4 +1,6 @@
-import type { Href } from 'expo-router';
+import { ReviewLinks } from '@/components/review-links';
+import { dayRoute } from '@/utils/review-navigation';
+import { router, type Href } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -36,7 +38,10 @@ function DayDetail({ day, days }: { day: StatisticsTrendItem; days: PeriodDays }
   return <View style={[styles.detail, { borderTopColor: theme.border }]}>
     <View style={[styles.row, styles.dayHeader]} accessibilityLiveRegion="polite">
       <View style={styles.dateGroup}>
-        <Text style={[styles.day, { color: theme.text }]}>{monthDay(day.key)}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={monthDay(day.key) + '日期详情'} hitSlop={6}
+          onPress={() => router.push(dayRoute(day.key))}>
+          <Text style={[styles.day, { color: theme.accent }]}>{monthDay(day.key)} 详情 ›</Text>
+        </Pressable>
         {items.length > 0 && <Text style={[styles.note, { color: theme.secondary }]}>{items.join(' · ')}</Text>}
       </View>
       {day.entries > 0 && <Pressable accessibilityRole="button"
@@ -100,11 +105,11 @@ export function PeriodStatistics({ overview, days, selectedDay, onSelectDay }: P
             label: '查看' + from + (from === to ? '' : '至' + to) + '的日记',
             onPress: () => viewRecords(previous.start, previous.end),
           } : undefined} />}
-    {hasActivity && active && days && <>
+    {(hasActivity || !!selectedDay || !!days?.sleep) && active && days && <>
       <View style={styles.chartHeading}>
-        <SectionTitle first>{week ? (entries ? '每天的日记' : '每天的后续') : '按日回看'}</SectionTitle>
+        <SectionTitle first>{week && hasActivity ? (entries ? '每天的日记' : '每天的后续') : '按日回看'}</SectionTitle>
         <Text style={[styles.hint, { color: theme.secondary }]}>
-          {week ? '点按日期查看片段' : entries ? '横线越长，日记越多' : '横线越长，后续越多'}
+          {!hasActivity ? '点按日期查看详情' : week ? '点按日期查看片段' : entries ? '横线越长，日记越多' : '横线越长，后续越多'}
         </Text>
       </View>
       <View style={[styles.card, { backgroundColor: theme.surface }]}>
@@ -114,6 +119,7 @@ export function PeriodStatistics({ overview, days, selectedDay, onSelectDay }: P
     </>}
     {days?.sleep && <PeriodSleep days={days} week={week} last={last} />}
     <Frequent current={current} />
+    <ReviewLinks current={current} />
     {hasActivity && <Comparison overview={overview} />}
   </>;
 }

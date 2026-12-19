@@ -6,6 +6,7 @@ import { PlaceRow } from '@/components/footprint/place-row';
 import { BottomSheet } from '@/components/ui/bottom-sheet';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { fonts, radii, spacing } from '@/theme/tokens';
+import { dayRoute } from '@/utils/review-navigation';
 import { footprintStats, type MappedPlace } from '@/utils/footprint-view';
 
 type Props = {
@@ -42,9 +43,15 @@ export function RegionCard({ places, onOpen, onLocate, onZoom, onClose }: Props)
       <Text style={{ fontSize: 13, color: readingBodyStyle.color, fontFamily: readingFontFamily, letterSpacing: readingBodyStyle.letterSpacing }}
         numberOfLines={1}>{latest.content.trim() || '查看这条日记'}</Text>
     </Pressable>
-    <Pressable accessibilityRole="button" onPress={() => multiple ? setExpanded(true) : onOpen(first)} style={styles.action}>
-      <Text style={[styles.link, { color: theme.accent }]}>{multiple ? '查看这 ' + places.length + ' 个地点' : '查看这里的记录'} ›</Text>
-    </Pressable>
+    <View style={styles.links}>
+      <Pressable accessibilityRole="button" onPress={() => multiple ? setExpanded(true) : onOpen(first)} style={styles.action}>
+        <Text style={[styles.link, { color: theme.accent }]}>{multiple ? '查看这 ' + places.length + ' 个地点' : '查看这里的记录'} ›</Text>
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel={first.days[0] + ' 日期详情'}
+        onPress={() => router.push(dayRoute(first.days[0]))} style={styles.action}>
+        <Text style={[styles.link, { color: theme.accent }]}>最近到访日 ›</Text>
+      </Pressable>
+    </View>
   </ScrollView>
     {expanded && <BottomSheet visible onClose={() => setExpanded(false)} backgroundColor={theme.background}>
       <Text style={[styles.title, styles.sheetTitle, { color: theme.text }]}>这片区域的 {places.length} 个地点</Text>
@@ -59,6 +66,7 @@ export function RegionCard({ places, onOpen, onLocate, onZoom, onClose }: Props)
 const styles = StyleSheet.create({
   card: { marginTop: spacing.sm, borderRadius: radii.lg, flexGrow: 0, maxHeight: '48%' },
   content: { paddingHorizontal: spacing.md, paddingTop: spacing.sm },
+  links: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: spacing.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   heading: { flex: 1, minWidth: 0, gap: 2 },
   title: { fontSize: 16, fontFamily: fonts.serif, fontWeight: '600' },

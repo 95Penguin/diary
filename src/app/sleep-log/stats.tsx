@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -12,6 +12,7 @@ import { SleepTrend } from '@/components/sleep/trend';
 import { SleepMonths, SleepOverview } from '@/components/sleep/overview';
 import { SleepPeriodPicker } from '@/components/sleep/period-picker';
 import { getSleepRecordBounds, getSleepRecordMonthCounts, listSleepRecords, type SleepRecord } from '@/database/sleep-repository';
+import { dayRoute, reviewDate } from '@/utils/review-navigation';
 import { useSleepNight } from '@/hooks/use-sleep-night';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { fonts, radii, spacing } from '@/theme/tokens';
@@ -30,14 +31,15 @@ export default function SleepStatsScreen() {
   const { readingTheme: theme } = useAppPreferences();
   const active = useSleepNight();
   const latest = active.slice(0, 7);
-  const { year: requested } = useLocalSearchParams<{ year?: string }>();
+  const { year: requested, night } = useLocalSearchParams<{ year?: string; night?: string }>();
+  const requestedNight = reviewDate(night, active);
   const requestedYear = typeof requested === 'string' && /^[1-9]\d{3}$/.test(requested) && requested <= latest.slice(0, 4) ? requested : null;
-  const [selection, setSelection] = useState<string | null>(() => requestedYear && requestedYear + '-12');
+  const [selection, setSelection] = useState<string | null>(() => requestedNight ? requestedNight.slice(0, 7) : requestedYear && requestedYear + '-12');
   const selected = selection && selection < latest ? selection : latest;
   const year = Number(selected.slice(0, 4));
   const month = Number(selected.slice(5));
-  const [annual, setAnnual] = useState(!!requestedYear);
-  const [point, setPoint] = useState<string | null>(null);
+  const [annual, setAnnual] = useState(!requestedNight && !!requestedYear);
+  const [point, setPoint] = useState<string | null>(requestedNight);
   const scroll = useRef<ScrollView>(null);
   const [data, setData] = useState<Snapshot | null>(null);
   const [failed, setFailed] = useState(false);
@@ -92,7 +94,8 @@ export default function SleepStatsScreen() {
             selected={annual ? 'year' : 'month'} onSelect={value => select(selected, value === 'year')} />
           <SleepPeriodPicker selected={selected} annual={annual} latest={latest} first={data.first?.slice(0, 7) ?? null}
             counts={data.counts} onSelect={key => select(key)} />
-          <SleepTrend report={report} annual={annual} selected={point} onSelect={setPoint} />
+          <SleepTrend report={report} annual={annual} selected={point} onSelect={setPoint}
+            onOpen={key => annual ? select(key, false) : router.push(dayRoute(key))} />
         </View>
         <SleepOverview report={report} annual={annual} onMonth={openMonth} onNight={key => select(key.slice(0, 7), false, key)} />
         <View style={[settingsLayout.group, styles.links]}>

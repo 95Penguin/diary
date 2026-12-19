@@ -1,10 +1,10 @@
 import { LoadError, PageLoading } from '@/components/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
-import { Keyboard, KeyboardAvoidingView, PanResponder, SectionList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
+import { BackHandler, Keyboard, KeyboardAvoidingView, PanResponder, SectionList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Modal } from '@/components/ui/modal';
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useIsFocused, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -29,23 +29,26 @@ import {
 } from '@/database/time-pixel-repository';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
-import { buildPixelGroups, buildPixelSections, hasTimePixelRangeOnDate, labelForPixelGroup, type PixelGroup } from '@/utils/time-pixel-display';
+import { buildPixelGroups, pixelDistribution, pixelGridRows } from '@/utils/time-pixel-display';
 import { timePixelSaveImpact } from '@/utils/time-pixel-impact';
 import { EARLIEST_TIME_PIXEL_DATE, EARLIEST_TIME_PIXEL_YEAR, isTimePixelDate } from '@/utils/time-pixels';
 
-import { TIME_PIXEL_PALETTE as PALETTE, suggestedTimePixelColor, timePixelColor as categoryColor, timePixelTextColor } from '@/utils/time-pixel-colors';
+import { TIME_PIXEL_PALETTE as PALETTE, suggestedTimePixelColor, timePixelColor as categoryColor } from '@/utils/time-pixel-colors';
 
+import { NumberWheelColumn, NUMBER_WHEEL_ITEM_HEIGHT as YEAR_WHEEL_ITEM_HEIGHT } from '@/components/number-wheel-column';
+import { PixelDetail } from '@/components/pixels/detail';
+import { PixelDistribution } from '@/components/pixels/distribution';
+import { PixelRow } from '@/components/pixels/grid';
+import { PeriodTabs } from '@/components/ui/period-tabs';
+import { useLocalDay } from '@/hooks/use-local-day';
+import type { EntryDateRange } from '@/utils/entry-time-range';
+import { reviewDate, reviewRange, reviewRoute } from '@/utils/review-navigation';
+
+type Zoom = { range: EntryDateRange; unit: TimePixelUnit; colorMode?: TimePixelKind; offset: number | null };
 type EditorState = { kind: TimePixelKind; range: TimePixelRange | null } | null;
 type ViewPreferences = Partial<Pick<TimePixelSettings, 'originDate' | 'endYear' | 'unitCustomized' | 'rangeMode' | 'selectedYear' | 'unit' | 'colorMode'>>;
-type ReturnView = Pick<TimePixelSettings, 'originDate' | 'endYear' | 'rangeMode' | 'selectedYear' | 'unit'> & { scrollOffset: number };
 type InlineNotice = { title: string; message: string };
 
-const YEAR_WHEEL_ITEM_HEIGHT = 48;
-
-function todayKey() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-}
 function dateKey(date: Date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }
 function formatDate(value: string) { const [year, month, day] = value.split('-').map(Number); return `${year}年${month}月${day}日`; }
 function formatRange(start: string, end: string) { return start === end ? formatDate(start) : `${formatDate(start)}—${formatDate(end)}`; }
@@ -56,7 +59,23 @@ export default function TimePixelsScreen() {
   const db = useSQLiteContext();
   const { readingTheme } = useAppPreferences();
   const { width } = useWindowDimensions();
-  const today = todayKey();
+  const today = useLocalDay();
+  const isFocused = useIsFocused();
+  const params = useLocalSearchParams<{ time?: string; day?: string }>();
+  const [singleDate] = useState(() => reviewDate(params.day, today));
+  const [detailKey, setDetailKey] = useState<string | null>(singleDate);
+  const [zoom, setZoom] = useState<Zoom[]>(() => {
+    if (singleDate) {
+      const [year, month] = singleDate.split('-').map(Number);
+      const range = { start: singleDate.slice(0, 7) + '-01', end: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10) };
+      return [{ range, unit: 'day', offset: null }];
+    }
+    const requested = reviewRange(params.time, today);
+    if (!requested) return [];
+    const unit = Date.parse(requested.end) - Date.parse(requested.start) < 31 * 86_400_000 ? 'day' : 'month';
+    return [{ range: requested, unit, offset: null }];
+  });
+  const frame = zoom.at(-1);
   const currentYear = Number(today.slice(0, 4));
   const [snapshot, setSnapshot] = useState<TimePixelSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -67,7 +86,6 @@ export default function TimePixelsScreen() {
   const [rangeStartDraft, setRangeStartDraft] = useState(currentYear);
   const [rangeEndDraft, setRangeEndDraft] = useState<number | null>(null);
   const [editor, setEditor] = useState<EditorState>(null);
-  const [detail, setDetail] = useState<PixelGroup | null>(null);
   const [managerVisible, setManagerVisible] = useState(false);
   const [managerCategory, setManagerCategory] = useState<TimePixelCategory | null>(null);
   const [pageNotice, setPageNotice] = useState<string | null>(null);
@@ -80,9 +98,7 @@ export default function TimePixelsScreen() {
   const [saving, setSaving] = useState(false);
   const saveLock = useRef(false);
   const [confirmation, setConfirmation] = useState<{ signature: string; message: string } | null>(null);
-  const [returnView, setReturnView] = useState<ReturnView | null>(null);
   const [restoreOffset, setRestoreOffset] = useState<number | null>(null);
-  const scrollOffset = useRef(0);
   const visibleOffset = useRef(0);
   const [editorCategoryId, setEditorCategoryId] = useState<string | 'new'>('new');
   const [editorName, setEditorName] = useState('');
@@ -119,21 +135,23 @@ export default function TimePixelsScreen() {
   }, [db]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
-  const settings = snapshot?.settings ?? null;
-  const built = useMemo(() => snapshot && settings ? buildPixelGroups(snapshot, settings, today) : null, [settings, snapshot, today]);
+  const settings = useMemo(() => {
+    if (!snapshot?.settings) return null;
+    return frame ? { ...snapshot.settings, unit: frame.unit, colorMode: frame.colorMode ?? snapshot.settings.colorMode } : snapshot.settings;
+  }, [frame, snapshot]);
+  const built = useMemo(() => snapshot && settings ? buildPixelGroups(snapshot, settings, today, frame?.range) : null,
+    [settings, snapshot, today, frame]);
+  const detail = detailKey ? built?.groups.find(group => group.key === detailKey) : null;
   const activeCategories = useMemo(() => snapshot && settings ? snapshot.categories.filter((item) => item.kind === settings.colorMode) : [], [settings, snapshot]);
   const categoryById = useMemo(() => new Map((snapshot?.categories ?? []).map((item) => [item.id, item])), [snapshot]);
   const activeCategoryOrder = useMemo(() => new Map(activeCategories.map((item, index) => [item.id, index])), [activeCategories]);
-  const visibleCategories = useMemo(() => activeCategories.filter((item) => (built?.totals.get(item.id) ?? 0) > 0), [activeCategories, built?.totals]);
-  const focusedCandidate = focusedCategoryId ? categoryById.get(focusedCategoryId) : null;
-  const focusedCategory = focusedCandidate && focusedCandidate.kind === settings?.colorMode ? focusedCandidate : null;
-  const columns = settings?.unit === 'day' ? 20 : settings?.unit === 'month' ? 6 : 4;
-  const contentWidth = Math.min(width, 720) - spacing.xl * 2;
-  const gridPadding = spacing.md * 2;
-  const cellGap = settings?.unit === 'day' ? 3 : spacing.sm;
-  const cellWidth = Math.max(5, (contentWidth - gridPadding - cellGap * (columns - 1)) / columns);
-  const sections = useMemo(() => buildPixelSections(built?.groups ?? [], settings?.unit ?? 'day', columns), [built?.groups, columns, settings?.unit]);
-  const yearSwipeHandlers = useYearSwipeHandlers(settings?.rangeMode === 'year' && !saving, changeYearFromSwipe);
+  const distribution = useMemo(() => built ? pixelDistribution(activeCategories, built.totals, built.elapsedDays) : [], [activeCategories, built]);
+  const focusedCategory = distribution.find(item => item.id === focusedCategoryId) ?? null;
+  const calendar = settings?.unit === 'day' && !!frame && frame.range.start.slice(0, 7) === frame.range.end.slice(0, 7);
+  const columns = settings?.unit === 'day' ? calendar ? 7 : 16 : settings?.unit === 'month' && width >= 340 ? 6 : 4;
+  const sections = useMemo(() => pixelGridRows(built?.groups ?? [], settings?.unit ?? 'day', columns, calendar),
+    [built?.groups, columns, settings?.unit, calendar]);
+  const yearSwipeHandlers = useYearSwipeHandlers(!frame && settings?.rangeMode === 'year' && !saving, changeYearFromSwipe);
 
   async function updatePreferences(next: ViewPreferences) {
     if (!settings) return;
@@ -145,31 +163,62 @@ export default function TimePixelsScreen() {
     catch { await load(); setPageNotice('设置没有保存，请稍后重试。'); return false; }
   }
 
-  async function expandYear(year: number, unit: 'month' | 'day') {
-    if (!settings) return;
-    const firstExpansion = !returnView;
-    if (firstExpansion) setReturnView({ originDate: settings.originDate, endYear: settings.endYear, rangeMode: settings.rangeMode, selectedYear: settings.selectedYear, unit: settings.unit, scrollOffset: scrollOffset.current });
-    setDetail(null);
-    const saved = await updatePreferences({ rangeMode: 'year', selectedYear: year, unit });
-    if (!saved && firstExpansion) setReturnView(null);
+  function pushFrame(range: EntryDateRange, unit: TimePixelUnit) {
+    setDetailKey(null);
+    const offset = visibleOffset.current;
+    visibleOffset.current = 0;
+    setZoom(previous => [...previous, { range, unit, offset, colorMode: frame?.colorMode }]);
   }
 
-  async function restoreView() {
-    if (!returnView) return;
-    const year = returnView.selectedYear;
-    const valid = year !== null && year >= EARLIEST_TIME_PIXEL_YEAR && year <= Number(today.slice(0, 4));
-    const { scrollOffset: savedOffset, ...savedView } = returnView;
-    setRestoreOffset(savedOffset);
-    const saved = await updatePreferences(savedView.rangeMode === 'year' && !valid ? { ...savedView, rangeMode: 'all', selectedYear: null } : savedView);
-    if (saved) setReturnView(null);
-    else setRestoreOffset(null);
+  function showMonth(month: string) {
+    const days = built?.groups.filter(group => group.startDate.startsWith(month));
+    if (days?.length) pushFrame({ start: days[0].startDate, end: days[days.length - 1].endDate }, 'day');
+  }
+
+  const restoreView = useCallback(() => {
+    if (!frame) return;
+    setDetailKey(null);
+    visibleOffset.current = frame.offset ?? 0;
+    setRestoreOffset(visibleOffset.current);
+    setZoom(previous => previous.slice(0, -1));
+  }, [frame]);
+  const nested = frame?.offset != null;
+  useFocusEffect(useCallback(() => {
+    if (!nested || Platform.OS !== 'android') return;
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => {
+      restoreView();
+      return true;
+    });
+    return () => listener.remove();
+  }, [nested, restoreView]));
+
+  function closePanel() {
+    if (saveLock.current || saving) return;
+    if (confirmation) setConfirmation(null);
+    else if (editor) setEditor(null);
+    else if (deleteCandidate) setDeleteCandidate(null);
+    else setDetailKey(null);
+  }
+
+  function changeLayer(colorMode: TimePixelKind) {
+    if (!frame) {
+      void updatePreferences({ colorMode });
+      return;
+    }
+    setFocusedCategoryId(null);
+    setZoom(previous => [...previous.slice(0, -1), { ...frame, colorMode }]);
+  }
+
+  function changeUnit(unit: TimePixelUnit) {
+    if (frame) setZoom(previous => [...previous.slice(0, -1), { ...frame, unit }]);
+    else void updatePreferences({ unit, unitCustomized: true });
   }
 
   function openRangePicker() {
     if (!settings) return;
     const selectedYear = settings.rangeMode === 'year' && settings.selectedYear !== null ? settings.selectedYear : currentYear;
-    setRangeModeDraft(settings.rangeMode);
-    setRangeYearDraft(selectedYear);
+    setRangeModeDraft(frame ? 'year' : settings.rangeMode);
+    setRangeYearDraft(frame ? Number(frame.range.start.slice(0, 4)) : selectedYear);
     setRangeStartDraft(Number(settings.originDate.slice(0, 4)));
     setRangeEndDraft(settings.endYear ?? null);
     setRangeVisible(true);
@@ -192,7 +241,7 @@ export default function TimePixelsScreen() {
       : { rangeMode: 'all', selectedYear: null, originDate: `${rangeStartDraft}-01-01`, endYear: rangeEndDraft };
     if (!settings.unitCustomized) next.unit = single ? 'day' : 'month';
     const saved = await updatePreferences(next);
-    if (saved) { setRangeVisible(false); setReturnView(null); setSavedOutsideYear(null); }
+    if (saved) { setRangeVisible(false); setZoom([]); setSavedOutsideYear(null); }
     setSaving(false);
   }
 
@@ -212,27 +261,25 @@ export default function TimePixelsScreen() {
     void changeYear(horizontalDistance > 0 ? -1 : 1);
   }
 
-  function openCreate(kind: TimePixelKind, date = today) {
+  function openCreate(kind: TimePixelKind, date = today, source?: TimePixelRange) {
     setConfirmation(null);
     setEditorNotice(null);
     setDeleteCandidate(null);
     const categories = snapshot?.categories.filter((item) => item.kind === kind) ?? [];
     setEditor({ kind, range: null });
-    setDetail(null);
     setEditorDateMode('day');
-    setEditorCategoryId(focusedCategory?.kind === kind ? focusedCategory.id : categories[0]?.id ?? 'new');
+    setEditorCategoryId(source?.categoryId ?? (focusedCategory?.kind === kind ? focusedCategory.id : categories[0]?.id ?? 'new'));
     setEditorName('');
     setEditorColor(suggestedTimePixelColor(snapshot?.categories ?? [], kind));
     setEditorStart(date);
     setEditorEnd(date);
-    setEditorNote('');
+    setEditorNote(source?.note ?? '');
   }
 
   function openEdit(range: TimePixelRange) {
     setConfirmation(null);
     setEditorNotice(null);
     setDeleteCandidate(null);
-    setDetail(null);
     setEditor({ kind: range.kind, range });
     setEditorCategoryId(range.categoryId);
     setEditorName('');
@@ -287,6 +334,7 @@ export default function TimePixelsScreen() {
       setConfirmation(null);
       await load();
       if (built && (editorStart < built.bounds.start || editorEnd > built.bounds.end)) {
+        setDetailKey(null);
         setSavedOutsideYear(Number((editorStart < built.bounds.start ? editorStart : editorEnd).slice(0, 4)));
       } else setSavedOutsideYear(null);
     } catch (error) {
@@ -304,7 +352,7 @@ export default function TimePixelsScreen() {
     if (!deleteCandidate || saving) return;
     setSaving(true);
     setDeleteNotice(null);
-    try { await deleteTimePixelRange(db, deleteCandidate.id); setDeleteCandidate(null); setDetail(null); await load(); }
+    try { await deleteTimePixelRange(db, deleteCandidate.id); setDeleteCandidate(null); await load(); }
     catch { setDeleteNotice('删除没有完成，请稍后重试。'); }
     finally { setSaving(false); }
   }
@@ -335,54 +383,75 @@ export default function TimePixelsScreen() {
   if (loading) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><PageHeader title="时光像素" /><PageLoading /></SafeAreaView>;
   if (loadError || !snapshot) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}><PageHeader title="时光像素" /><LoadError title="时光像素暂时没有打开" onRetry={() => { setLoading(true); void load(); }} /></SafeAreaView>;
 
-  if (!settings) return null;
-
-  const recorded = focusedCategory ? built?.totals.get(focusedCategory.id) ?? 0 : built?.recordedDays ?? 0;
-  const ratio = focusedCategory && built?.recordedDays ? recorded / built.recordedDays : 0;
+  if (!settings || !built) return null;
   const originYear = Number(settings.originDate.slice(0, 4));
-  const selectedLabel = settings.rangeMode === 'all' ? settings.endYear ? `${originYear}—${settings.endYear}年` : `${originYear}年至今` : `${settings.selectedYear}年`;
-  const detailRanges = detail ? snapshot.ranges.filter((range) => range.startDate <= detail.endDate && range.endDate >= detail.startDate).sort((a, b) => a.kind.localeCompare(b.kind) || a.startDate.localeCompare(b.startDate)) : [];
-
+  const selectedLabel = frame ? frame.range.start.slice(0, 7) === frame.range.end.slice(0, 7)
+    ? frame.range.start.slice(0, 7).replace('-', ' 年 ') + ' 月' : '指定时段'
+    : settings.rangeMode === 'all' ? settings.endYear ? `${originYear}—${settings.endYear}年` : `${originYear}年至今` : `${settings.selectedYear}年`;
+  const detailRanges = detail ? snapshot.ranges.filter(range => range.startDate <= detail.endDate && range.endDate >= detail.startDate)
+    .sort((a, b) => a.startDate.localeCompare(b.startDate)) : [];
+  const interval = { start: built.bounds.start, end: built.bounds.end < today ? built.bounds.end : today };
+  const create = () => openCreate(settings.colorMode, interval.end);
   const listHeader = <>
-    {returnView ? <Pressable onPress={() => void restoreView()} style={styles.returnButton}><Text style={[styles.returnText, { color: readingTheme.accent }]}>‹ 返回展开前视图</Text></Pressable> : null}
+    <PeriodTabs options={[{ value: 'location', label: '地点' }, { value: 'stage', label: '人生阶段' }]}
+      selected={settings.colorMode} onSelect={changeLayer} />
     <View style={styles.controlsRow}>
-      <Pressable accessibilityLabel={`查看范围，${selectedLabel}`} onPress={openRangePicker} style={[styles.rangeButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.rangeButtonText, { color: readingTheme.accent }]}>{selectedLabel}</Text><View style={styles.chevron} /></Pressable>
-      <View accessibilityLabel="每格显示单位" accessibilityRole="radiogroup" style={[styles.segmented, { backgroundColor: readingTheme.surface }]}>{(['year', 'month', 'day'] as TimePixelUnit[]).map((unit) => <Pressable accessibilityRole="radio" accessibilityState={{ checked: settings.unit === unit }} key={unit} onPress={() => void updatePreferences({ unit, unitCustomized: true })} style={[styles.segment, settings.unit === unit && styles.segmentActive]}><Text style={[styles.segmentText, settings.unit === unit && styles.segmentTextActive]}>{unitLabel(unit)}</Text></Pressable>)}</View>
+      <Pressable accessibilityLabel={`查看范围，${selectedLabel}`} onPress={openRangePicker} style={[styles.rangeButton, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} adjustsFontSizeToFit style={[styles.rangeButtonText, { color: readingTheme.accent }]}>{selectedLabel}</Text><View style={styles.chevron} /></Pressable>
+      <View style={{ flex: 1.2 }}>
+        <PeriodTabs options={[{ value: 'year', label: '年' }, { value: 'month', label: '月' }, { value: 'day', label: '天' }]}
+          selected={settings.unit} onSelect={changeUnit} />
+      </View>
     </View>
-    <View accessibilityRole="radiogroup" style={styles.modeRow}>{(['location', 'stage'] as TimePixelKind[]).map((kind) => <Pressable accessibilityRole="radio" accessibilityState={{ checked: settings.colorMode === kind }} key={kind} onPress={() => void updatePreferences({ colorMode: kind })} style={[styles.modeButton, { borderBottomColor: settings.colorMode === kind ? colors.primary : 'transparent' }]}><Text style={[styles.modeText, { color: settings.colorMode === kind ? colors.primary : readingTheme.secondary }]}>{kind === 'location' ? '按地点着色' : '按阶段着色'}</Text></Pressable>)}</View>
-    <View style={styles.filterLine}><Pressable onPress={() => setFocusedCategoryId(null)} style={[styles.filterChip, { backgroundColor: focusedCategoryId ? readingTheme.surface : readingTheme.accentSoft }]}><Text style={[styles.filterText, !focusedCategoryId && styles.filterTextActive, { color: !focusedCategoryId ? readingTheme.accent : readingTheme.secondary }]}>全部</Text></Pressable><ScrollView horizontal style={styles.filterScroll} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>{activeCategories.map((category) => <Pressable key={category.id} onPress={() => setFocusedCategoryId(category.id)} style={[styles.filterChip, { backgroundColor: focusedCategoryId === category.id ? readingTheme.accentSoft : readingTheme.surface }]}><View style={[styles.swatch, { backgroundColor: categoryColor(category.colorToken) }]} /><Text numberOfLines={1} style={[styles.filterText, focusedCategoryId === category.id && styles.filterTextActive, { color: focusedCategoryId === category.id ? readingTheme.accent : readingTheme.secondary }]}>{category.name}</Text></Pressable>)}</ScrollView><Pressable accessibilityLabel="管理名称与颜色" onPress={openManagerSettings} style={[styles.manageButton, { backgroundColor: readingTheme.surface }]}><SymbolView name={{ ios: 'slider.horizontal.3', android: 'tune', web: 'tune' }} size={16} tintColor={colors.primary} /></Pressable></View>
-    <View style={[styles.pixelCard, { backgroundColor: readingTheme.surface }]}>
-      <View style={styles.summaryRow}><View><Text style={[styles.summaryLabel, { color: readingTheme.secondary }]}>{focusedCategory ? `在${focusedCategory.name}度过` : `已记录${settings.colorMode === 'location' ? '地点' : '阶段'}的日子`}</Text><View style={styles.summaryValue}><Text style={[styles.summaryNumber, { color: readingTheme.text }]}>{recorded}</Text><Text style={[styles.summaryUnit, { color: readingTheme.text }]}>天</Text></View></View><View style={styles.summaryMeta}><Text style={[styles.summaryMetaText, { color: readingTheme.secondary }]}>{focusedCategory ? `占已记录日子的 ${(ratio * 100).toFixed(1)}%` : `所选时段已过 ${built?.elapsedDays ?? 0} 天`}</Text><Text style={[styles.summaryMetaText, { color: readingTheme.secondary }]}>{built?.groups.length ?? 0}格 · 每格一{unitLabel(settings.unit)}</Text></View></View>
-    </View>
+    {frame && <View style={styles.scope}>
+      <Pressable onPress={restoreView} hitSlop={8}>
+        <Text style={[styles.returnText, { color: readingTheme.accent }]}>{nested ? '‹ 返回上一级' : '恢复常用范围'}</Text>
+      </Pressable>
+      <Text style={[styles.axisText, { color: readingTheme.secondary }]}>{interval.start.replace(/-/g, '/')} – {interval.end.replace(/-/g, '/')}</Text>
+    </View>}
+    <PixelDistribution items={distribution} elapsed={built.elapsedDays} recorded={built.recordedDays}
+      selected={focusedCategory} onSelect={setFocusedCategoryId} label={kindLabel(settings.colorMode)} onCreate={create} />
   </>;
 
   const listFooter = <>
-    <View style={[styles.axis, { paddingHorizontal: spacing.md, backgroundColor: readingTheme.surface }]}><Text style={[styles.axisText, { color: readingTheme.secondary }]}>{built ? formatDate(built.bounds.start) : ''}</Text><Text style={[styles.axisText, { color: readingTheme.secondary }]}>{built ? formatDate(built.bounds.end) : ''}</Text></View>
-    <View style={[styles.legend, { paddingHorizontal: spacing.md }]}>{visibleCategories.map((category) => <View key={category.id} style={styles.legendItem}><View style={[styles.swatch, { backgroundColor: categoryColor(category.colorToken) }]} /><Text style={[styles.legendText, { color: readingTheme.secondary }]}>{category.name}</Text></View>)}<View style={styles.legendItem}><View style={[styles.swatch, { backgroundColor: readingTheme.border }]} /><Text style={[styles.legendText, { color: readingTheme.secondary }]}>未记录</Text></View>{built && built.futureDays > 0 ? <View style={styles.legendItem}><View style={[styles.swatch, { backgroundColor: readingTheme.background, borderWidth: 1, borderColor: readingTheme.border }]} /><Text style={[styles.legendText, { color: readingTheme.secondary }]}>未来</Text></View> : null}</View>
-    <PrimaryButton onPress={() => openCreate(settings.colorMode)} style={styles.addButton}><ButtonLabel>＋ {settings.colorMode === 'location' ? '记录所在地点' : '添加人生阶段'}</ButtonLabel></PrimaryButton>
+    <View style={styles.legend}>
+      <Text style={[styles.legendText, { color: readingTheme.secondary }]}>浅色未标记 · 空框未来 · 角点有备注</Text>
+      {settings.unit === 'day' && !calendar && <Text style={[styles.legendText, { color: readingTheme.accent }]}>点月份展开日历</Text>}
+    </View>
+    <PrimaryButton onPress={create} style={styles.addButton}><ButtonLabel>＋ {settings.colorMode === 'location' ? '记录所在地点' : '添加人生阶段'}</ButtonLabel></PrimaryButton>
+    <View style={styles.scope}>
+      {(['search', 'footprint-map'] as const).map(target => <Pressable key={target} accessibilityRole="button"
+        onPress={() => router.push(reviewRoute(target, interval))} style={styles.jump}>
+        <Text style={[styles.returnText, { color: readingTheme.accent }]}>{target === 'search' ? '这段时间的日记 ›' : '足迹地图 ›'}</Text>
+      </Pressable>)}
+    </View>
   </>;
 
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
-    <PageHeader title="时光像素" right={<Pressable accessibilityLabel="时光像素设置" hitSlop={12} onPress={openManagerSettings}><SymbolView name={{ ios: 'slider.horizontal.3', android: 'tune', web: 'tune' }} size={19} tintColor={readingTheme.accent} /></Pressable>} />
+    <PageHeader title="时光像素" onBack={nested ? restoreView : undefined} right={<Pressable accessibilityLabel="时光像素设置" hitSlop={12} onPress={openManagerSettings}><SymbolView name={{ ios: 'slider.horizontal.3', android: 'tune', web: 'tune' }} size={19} tintColor={readingTheme.accent} /></Pressable>} />
     {pageNotice ? <View accessibilityRole="alert" style={[styles.pageNotice, { backgroundColor: readingTheme.surface }]}><Text style={[styles.pageNoticeText, { color: readingTheme.text }]}>{pageNotice}</Text><Pressable onPress={() => setPageNotice(null)} hitSlop={10}><Text style={[styles.pageNoticeAction, { color: readingTheme.accent }]}>知道了</Text></Pressable></View> : null}
-    {savedOutsideYear !== null ? <View accessibilityRole="alert" style={[styles.pageNotice, { backgroundColor: readingTheme.surface }]}><Text style={[styles.pageNoticeText, { color: readingTheme.text }]}>已保存，记录在当前范围之外</Text><Pressable disabled={saving} onPress={() => { void updatePreferences({ rangeMode: 'year', selectedYear: savedOutsideYear, ...(!settings.unitCustomized ? { unit: 'day' as const } : {}) }).then((ok) => { if (ok) { setSavedOutsideYear(null); setReturnView(null); } }); }}><Text style={[styles.pageNoticeAction, { color: readingTheme.accent }]}>查看 {savedOutsideYear} 年</Text></Pressable><Pressable accessibilityLabel="关闭保存提示" onPress={() => setSavedOutsideYear(null)} hitSlop={8}><Text style={[styles.pageNoticeAction, { color: readingTheme.accent }]}>×</Text></Pressable></View> : null}
+    {savedOutsideYear !== null ? <View accessibilityRole="alert" style={[styles.pageNotice, { backgroundColor: readingTheme.surface }]}><Text style={[styles.pageNoticeText, { color: readingTheme.text }]}>已保存，记录在当前范围之外</Text><Pressable disabled={saving} onPress={() => { void updatePreferences({ rangeMode: 'year', selectedYear: savedOutsideYear, ...(!settings.unitCustomized ? { unit: 'day' as const } : {}) }).then((ok) => { if (ok) { setSavedOutsideYear(null); setZoom([]); } }); }}><Text style={[styles.pageNoticeAction, { color: readingTheme.accent }]}>查看 {savedOutsideYear} 年</Text></Pressable><Pressable accessibilityLabel="关闭保存提示" onPress={() => setSavedOutsideYear(null)} hitSlop={8}><Text style={[styles.pageNoticeAction, { color: readingTheme.accent }]}>×</Text></Pressable></View> : null}
     <SectionList
-      key={`${settings.rangeMode}-${settings.selectedYear}-${settings.unit}-${settings.originDate}-${settings.endYear}`}
+      key={`${zoom.length}-${interval.start}-${interval.end}-${settings.rangeMode}-${settings.selectedYear}-${settings.unit}-${settings.originDate}-${settings.endYear}`}
       sections={sections}
       contentOffset={restoreOffset === null ? undefined : { x: 0, y: restoreOffset }}
       onLayout={() => { if (restoreOffset !== null) requestAnimationFrame(() => setRestoreOffset(null)); }}
-      onScroll={(event) => { visibleOffset.current = event.nativeEvent.contentOffset.y; if (!returnView) scrollOffset.current = visibleOffset.current; }}
+      onScroll={(event) => { visibleOffset.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       stickySectionHeadersEnabled
-      renderSectionHeader={({ section }) => <View style={[styles.yearHeader, { backgroundColor: readingTheme.surface, borderBottomColor: readingTheme.border }]}>
-        {settings.rangeMode === 'year' ? <View style={styles.yearNavigation}><Pressable accessibilityLabel="上一年" disabled={saving || settings.selectedYear === EARLIEST_TIME_PIXEL_YEAR} onPress={() => void changeYear(-1)} style={[styles.yearArrow, (saving || settings.selectedYear === EARLIEST_TIME_PIXEL_YEAR) && styles.disabledText]}><Text style={[styles.returnText, { color: readingTheme.accent }]}>‹</Text></Pressable><Pressable accessibilityLabel="选择查看年份" onPress={openRangePicker}><Text style={[styles.yearTitle, { color: readingTheme.text }]}>{settings.selectedYear}年</Text></Pressable><Pressable accessibilityLabel="下一年" disabled={saving || settings.selectedYear === currentYear} onPress={() => void changeYear(1)} style={[styles.yearArrow, (saving || settings.selectedYear === currentYear) && styles.disabledText]}><Text style={[styles.returnText, { color: readingTheme.accent }]}>›</Text></Pressable></View> : <Text accessibilityRole="header" style={[styles.yearTitle, { color: readingTheme.text }]}>{section.title}</Text>}
-        {section.year !== null && settings.rangeMode === 'all' ? <Pressable accessibilityLabel={`单独查看${section.year}年`} onPress={() => void expandYear(section.year!, settings.unit === 'day' ? 'day' : 'month')} style={styles.yearAction}><Text style={[styles.returnText, { color: readingTheme.accent }]}>单独查看 ›</Text></Pressable> : <Text style={[styles.axisText, { color: readingTheme.secondary }]}>每格一{unitLabel(settings.unit)}</Text>}
+      renderSectionHeader={({ section }) => <View><View style={[styles.yearHeader, { backgroundColor: readingTheme.surface, borderBottomColor: readingTheme.border }]}>
+        {!frame && settings.rangeMode === 'year' ? <View style={styles.yearNavigation}><Pressable accessibilityLabel="上一年" disabled={saving || settings.selectedYear === EARLIEST_TIME_PIXEL_YEAR} onPress={() => void changeYear(-1)} style={[styles.yearArrow, (saving || settings.selectedYear === EARLIEST_TIME_PIXEL_YEAR) && styles.disabledText]}><Text style={[styles.returnText, { color: readingTheme.accent }]}>‹</Text></Pressable><Pressable accessibilityLabel="选择查看年份" onPress={openRangePicker}><Text style={[styles.yearTitle, { color: readingTheme.text }]}>{settings.selectedYear}年</Text></Pressable><Pressable accessibilityLabel="下一年" disabled={saving || settings.selectedYear === currentYear} onPress={() => void changeYear(1)} style={[styles.yearArrow, (saving || settings.selectedYear === currentYear) && styles.disabledText]}><Text style={[styles.returnText, { color: readingTheme.accent }]}>›</Text></Pressable></View> : <Text accessibilityRole="header" style={[styles.yearTitle, { color: readingTheme.text }]}>{calendar ? selectedLabel : section.title}</Text>}
+        {!frame && section.year !== null && settings.rangeMode === 'all' ? <Pressable accessibilityLabel={`单独查看${section.year}年`} onPress={() => pushFrame({ start: section.data[0][0].startDate, end: section.data.at(-1)!.at(-1)!.endDate }, settings.unit === 'day' ? 'day' : 'month')} style={styles.yearAction}><Text style={[styles.returnText, { color: readingTheme.accent }]}>单独查看 ›</Text></Pressable> : <Text style={[styles.axisText, { color: readingTheme.secondary }]}>每格一{unitLabel(settings.unit)}</Text>}
+      </View>
+        {calendar && <View style={[styles.weekdays, { backgroundColor: readingTheme.surface }]}>
+          {Array.from('一二三四五六日', label => <Text key={label} style={[styles.weekday, { color: readingTheme.secondary }]}>{label}</Text>)}
+        </View>}
       </View>}
       keyExtractor={(row) => row[0]?.key ?? 'empty'}
-      renderItem={({ item: row }) => <YearSwipeRow panHandlers={yearSwipeHandlers} style={[styles.pixelRow, { gap: cellGap, backgroundColor: readingTheme.surface }]}>{row.map((group) => <PixelCell key={group.key} group={group} unit={settings.unit} categoryById={categoryById} categoryOrder={activeCategoryOrder} focusedCategory={focusedCategory} readingBorder={readingTheme.border} surfaceMuted={readingTheme.background} width={cellWidth} selected={detail?.key === group.key} onPress={() => {
-        if (settings.unit === 'day' && group.startDate <= today && !hasTimePixelRangeOnDate(snapshot.ranges, settings.colorMode, group.startDate)) openCreate(settings.colorMode, group.startDate);
-        else setDetail(group);
-      }} />)}{row.length < columns ? Array.from({ length: columns - row.length }, (_, index) => <View key={`blank-${index}`} style={{ width: cellWidth }} />) : null}</YearSwipeRow>}
+      renderItem={({ item: row }) => <View {...yearSwipeHandlers}>
+        <PixelRow row={row} unit={settings.unit} calendar={calendar} rangeStart={built.bounds.start} columns={columns} today={today}
+          categories={categoryById} order={activeCategoryOrder} focus={focusedCategory?.id}
+          onMonth={showMonth} onSelect={group => setDetailKey(group.key)} />
+      </View>}
       ListHeaderComponent={listHeader}
       ListFooterComponent={listFooter}
       ListEmptyComponent={<View style={styles.emptyPixels}><Text style={[styles.failureText, { color: readingTheme.secondary }]}>这个范围内还没有可显示的时间。</Text></View>}
@@ -399,18 +468,22 @@ export default function TimePixelsScreen() {
         {(['year', 'all'] as const).map((mode) => <Pressable key={mode} accessibilityRole="radio" accessibilityState={{ checked: rangeModeDraft === mode }} disabled={saving} onPress={() => setRangeModeDraft(mode)} style={[styles.rangeModeChoice, rangeModeDraft === mode && styles.rangeModeChoiceActive]}><Text style={[styles.rangeModeChoiceText, rangeModeDraft === mode && styles.rangeModeChoiceTextActive]}>{mode === 'year' ? '一年' : '多年'}</Text></Pressable>)}
       </View>
       <View pointerEvents={saving ? 'none' : 'auto'}>
-        {rangeModeDraft === 'year' ? <YearWheelPicker key={`single-${rangeVisible}`} value={rangeYearDraft} onChange={setRangeYearDraft} minimumYear={EARLIEST_TIME_PIXEL_YEAR} maximumYear={currentYear} surfaceColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /> : <View style={styles.rangeWheels}>
-          <View style={styles.rangeWheelColumn}><Text style={[styles.wheelCaption, { color: readingTheme.secondary }]}>开始年份</Text><YearWheelPicker key={`start-${rangeVisible}`} value={rangeStartDraft} onChange={setRangeStartDraft} minimumYear={EARLIEST_TIME_PIXEL_YEAR} maximumYear={currentYear} surfaceColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /></View>
-          <View style={styles.rangeWheelColumn}><Text style={[styles.wheelCaption, { color: readingTheme.secondary }]}>结束年份</Text><YearWheelPicker key={`end-${rangeVisible}`} includePresent value={rangeEndDraft ?? currentYear + 1} onChange={(year) => setRangeEndDraft(year === currentYear + 1 ? null : year)} minimumYear={EARLIEST_TIME_PIXEL_YEAR} maximumYear={currentYear} surfaceColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /></View>
+        {rangeModeDraft === 'year' ? <YearWheelPicker key={`single-${rangeVisible}`} value={rangeYearDraft} onChange={setRangeYearDraft} minimumYear={EARLIEST_TIME_PIXEL_YEAR} maximumYear={currentYear} surfaceColor={readingTheme.surface} /> : <View style={styles.rangeWheels}>
+          <View style={styles.rangeWheelColumn}><Text style={[styles.wheelCaption, { color: readingTheme.secondary }]}>开始年份</Text><YearWheelPicker key={`start-${rangeVisible}`} value={rangeStartDraft} onChange={setRangeStartDraft} minimumYear={EARLIEST_TIME_PIXEL_YEAR} maximumYear={currentYear} surfaceColor={readingTheme.surface} /></View>
+          <View style={styles.rangeWheelColumn}><Text style={[styles.wheelCaption, { color: readingTheme.secondary }]}>结束年份</Text><YearWheelPicker key={`end-${rangeVisible}`} includePresent value={rangeEndDraft ?? currentYear + 1} onChange={(year) => setRangeEndDraft(year === currentYear + 1 ? null : year)} minimumYear={EARLIEST_TIME_PIXEL_YEAR} maximumYear={currentYear} surfaceColor={readingTheme.surface} /></View>
         </View>}
       </View>
       {rangeModeDraft === 'all' && rangeStartDraft > (rangeEndDraft ?? currentYear) ? <Text accessibilityRole="alert" style={[styles.inlineError, { color: readingTheme.danger }]}>开始年份不能晚于结束年份</Text> : null}
       <PrimaryButton disabled={saving || (rangeModeDraft === 'all' && rangeStartDraft > (rangeEndDraft ?? currentYear))} onPress={() => void applyRange()} style={styles.rangeApply}><ButtonLabel>{saving ? '正在切换…' : rangeModeDraft === 'year' ? `查看 ${rangeYearDraft} 年` : rangeEndDraft === null ? `查看 ${rangeStartDraft} 年至今` : rangeStartDraft === rangeEndDraft ? `查看 ${rangeStartDraft} 年` : `查看 ${rangeStartDraft}—${rangeEndDraft} 年`}</ButtonLabel></PrimaryButton>
     </CenteredPanel>
 
-    <CenteredPanel resetKey={editor ? (confirmation ? 'confirm' : 'form') : deleteCandidate ? 'delete' : `detail-${detail?.key ?? ''}`} visible={Boolean(detail || editor)} onClose={() => { if (saveLock.current) return; setEditor(null); setConfirmation(null); setEditorNotice(null); setDeleteCandidate(null); setDeleteNotice(null); setDetail(null); }} backgroundColor={readingTheme.background} closeColor={readingTheme.secondary} contentContainerStyle={styles.dialogContent}>
+    <CenteredPanel resetKey={editor ? (confirmation ? 'confirm' : 'form') : deleteCandidate ? 'delete' : `detail-${detail?.key ?? ''}`} visible={isFocused && Boolean(detail || editor || deleteCandidate)} onClose={closePanel} backgroundColor={readingTheme.background} closeColor={readingTheme.secondary} contentContainerStyle={styles.dialogContent}>
       <View pointerEvents={saving ? 'none' : 'auto'}>
-      {editor && confirmation ? <View><Text style={[styles.sheetTitle, { color: readingTheme.text }]}>确认修改这些日子？</Text><Text style={[styles.confirmationCopy, { color: readingTheme.text }]}>{confirmation.message}</Text><PrimaryButton disabled={saving} onPress={() => void saveRange(confirmation.signature)} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在保存…' : '确认修改'}</ButtonLabel></PrimaryButton><Pressable disabled={saving} onPress={() => setConfirmation(null)} style={styles.sheetCancel}><Text style={[styles.sheetCancelText, { color: readingTheme.secondary }]}>返回修改，不保存</Text></Pressable></View> : editor ? <><Text style={[styles.sheetTitle, styles.formSheetTitle, { color: readingTheme.text }]}>{editor.range ? `编辑${kindLabel(editor.kind)}` : editor.kind === 'location' ? '记录所在地点' : '添加人生阶段'}</Text>{editorNotice ? <InlineNoticeCard notice={editorNotice} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /> : null}<Text style={[styles.formLabel, styles.firstFormLabel, { color: readingTheme.secondary }]}>{kindLabel(editor.kind)}</Text><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>{snapshot.categories.filter((item) => item.kind === editor.kind).map((category) => <CompactPillButton key={category.id} onPress={() => setEditorCategoryId(category.id)} style={[styles.categoryChoice, { backgroundColor: editorCategoryId === category.id ? readingTheme.accentSoft : readingTheme.surface }]}><View style={[styles.swatch, { backgroundColor: categoryColor(category.colorToken) }]} /><Text style={[styles.categoryChoiceText, { color: editorCategoryId === category.id ? readingTheme.accent : readingTheme.text }]}>{category.name}</Text></CompactPillButton>)}<CompactPillButton onPress={() => setEditorCategoryId('new')} style={[styles.categoryChoice, { backgroundColor: editorCategoryId === 'new' ? readingTheme.accentSoft : readingTheme.surface }]}><Text style={[styles.newChoiceText, { color: readingTheme.accent }]}>＋ 新建</Text></CompactPillButton></ScrollView>{editorCategoryId === 'new' ? <><Text style={[styles.formLabel, { color: readingTheme.secondary }]}>名称</Text><TextInput value={editorName} onChangeText={setEditorName} maxLength={30} placeholder={editor.kind === 'location' ? '例如：老家、学校宿舍、上海' : '例如：上小学、上大学、工作'} placeholderTextColor={readingTheme.secondary} style={[styles.input, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><TimePixelColorPicker key={`${editor.kind}-${editor.range?.id ?? "new"}`} collapsible value={editorColor} onChange={setEditorColor} categories={snapshot.categories} kind={editor.kind} name={editorName} /></> : null}<View accessibilityRole="radiogroup" style={[styles.rangeModeSwitch, styles.recordMode, { backgroundColor: readingTheme.surface }]}>{(['day', 'range'] as const).map((mode) => <Pressable key={mode} accessibilityRole="radio" accessibilityState={{ checked: editorDateMode === mode }} onPress={() => { setEditorDateMode(mode); if (mode === 'day') setEditorEnd(editorStart); }} style={[styles.rangeModeChoice, editorDateMode === mode && styles.rangeModeChoiceActive]}><Text style={[styles.rangeModeChoiceText, editorDateMode === mode && styles.rangeModeChoiceTextActive]}>{mode === 'day' ? '一天' : '一段时间'}</Text></Pressable>)}</View><View style={styles.dateRow}><DateField label={editorDateMode === 'day' ? '日期' : '开始日期'} value={editorStart} onChange={(date) => { setEditorStart(date); if (editorDateMode === 'day' || date > editorEnd) setEditorEnd(date); }} minimumDate={EARLIEST_TIME_PIXEL_DATE} maximumDate={today} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} />{editorDateMode === 'range' ? <DateField label="结束日期" value={editorEnd} onChange={setEditorEnd} minimumDate={isTimePixelDate(editorStart) ? editorStart : EARLIEST_TIME_PIXEL_DATE} maximumDate={today} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /> : null}</View><Text style={[styles.formLabel, { color: readingTheme.secondary }]}>备注（选填）</Text><TextInput multiline value={editorNote} onChangeText={setEditorNote} maxLength={160} placeholder={editorDateMode === 'day' ? '写下这一天发生的事' : '写下这段时间发生的事'} placeholderTextColor={readingTheme.secondary} textAlignVertical="top" style={[styles.input, styles.noteInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Text style={[styles.overwriteHint, { color: readingTheme.secondary }]}>{'同类记录发生重叠时，新记录会替换重叠日期；另一条时间层不受影响。'}</Text><PrimaryButton disabled={saving} onPress={() => void saveRange()} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在保存…' : editor.range ? '保存修改' : '保存'}</ButtonLabel></PrimaryButton></> : deleteCandidate ? <View><Text style={[styles.sheetTitle, { color: readingTheme.text }]}>删除这段记录？</Text><Text style={[styles.confirmationCopy, { color: readingTheme.text }]}>{categoryById.get(deleteCandidate.categoryId)?.name ?? kindLabel(deleteCandidate.kind)}{`\n${formatRange(deleteCandidate.startDate, deleteCandidate.endDate)}`}</Text>{deleteNotice ? <Text accessibilityRole="alert" style={[styles.inlineError, { color: readingTheme.danger }]}>{deleteNotice}</Text> : null}<PrimaryButton disabled={saving} onPress={() => void removeRange()} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在删除…' : '确认删除'}</ButtonLabel></PrimaryButton><Pressable disabled={saving} onPress={() => { setDeleteCandidate(null); setDeleteNotice(null); }} style={styles.sheetCancel}><Text style={[styles.sheetCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable></View> : detail ? <><Text style={[styles.sheetTitle, { color: readingTheme.text }]}>{formatRange(detail.startDate, detail.endDate)}</Text>{settings.unit === 'year' ? <View style={styles.drillRow}><Pressable style={[styles.drillButton, { backgroundColor: readingTheme.surface }]} onPress={() => void expandYear(Number(detail.key), 'month')}><Text style={[styles.returnText, { color: readingTheme.accent }]}>按月展开</Text></Pressable><Pressable style={[styles.drillButton, { backgroundColor: readingTheme.surface }]} onPress={() => void expandYear(Number(detail.key), 'day')}><Text style={[styles.returnText, { color: readingTheme.accent }]}>按天展开</Text></Pressable></View> : null}{detailRanges.length ? detailRanges.map((range) => { const category = categoryById.get(range.categoryId); return <View key={range.id} style={[styles.detailRow, { backgroundColor: readingTheme.surface }]}><View style={[styles.detailBar, { backgroundColor: categoryColor(category?.colorToken ?? 'fern') }]} /><View style={styles.detailCopy}><Text style={[styles.detailKind, { color: readingTheme.secondary }]}>{kindLabel(range.kind)}</Text><Text style={[styles.detailName, { color: readingTheme.text }]}>{category?.name ?? '已删除的项目'}</Text><Text style={[styles.detailDates, { color: readingTheme.secondary }]}>{formatRange(range.startDate, range.endDate)}</Text>{range.note ? <Text style={[styles.detailNote, { color: readingTheme.text }]}>{range.note}</Text> : null}</View><View style={styles.detailActions}><Pressable onPress={() => openEdit(range)}><Text style={[styles.detailEdit, { color: readingTheme.accent }]}>编辑</Text></Pressable><Pressable onPress={() => { setDeleteNotice(null); setDeleteCandidate(range); }}><Text style={[styles.detailDelete, { color: readingTheme.danger }]}>删除</Text></Pressable></View></View>}) : <Text style={[styles.emptyDetail, { color: readingTheme.secondary }]}>这一格没有地点或阶段记录。</Text>}{settings.unit === 'day' && detail.startDate <= today ? <PrimaryButton onPress={() => openCreate(settings.colorMode, detail.startDate)} style={styles.sheetPrimary}><ButtonLabel>记录这一天</ButtonLabel></PrimaryButton> : null}</> : null}
+      {editor && confirmation ? <View><Text style={[styles.sheetTitle, { color: readingTheme.text }]}>确认修改这些日子？</Text><Text style={[styles.confirmationCopy, { color: readingTheme.text }]}>{confirmation.message}</Text><PrimaryButton disabled={saving} onPress={() => void saveRange(confirmation.signature)} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在保存…' : '确认修改'}</ButtonLabel></PrimaryButton><Pressable disabled={saving} onPress={() => setConfirmation(null)} style={styles.sheetCancel}><Text style={[styles.sheetCancelText, { color: readingTheme.secondary }]}>返回修改，不保存</Text></Pressable></View> : editor ? <><Text style={[styles.sheetTitle, styles.formSheetTitle, { color: readingTheme.text }]}>{editor.range ? `编辑${kindLabel(editor.kind)}` : editor.kind === 'location' ? '记录所在地点' : '添加人生阶段'}</Text>{editorNotice ? <InlineNoticeCard notice={editorNotice} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /> : null}<Text style={[styles.formLabel, styles.firstFormLabel, { color: readingTheme.secondary }]}>{kindLabel(editor.kind)}</Text><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>{snapshot.categories.filter((item) => item.kind === editor.kind).map((category) => <CompactPillButton key={category.id} onPress={() => setEditorCategoryId(category.id)} style={[styles.categoryChoice, { backgroundColor: editorCategoryId === category.id ? readingTheme.accentSoft : readingTheme.surface }]}><View style={[styles.swatch, { backgroundColor: categoryColor(category.colorToken) }]} /><Text style={[styles.categoryChoiceText, { color: editorCategoryId === category.id ? readingTheme.accent : readingTheme.text }]}>{category.name}</Text></CompactPillButton>)}<CompactPillButton onPress={() => setEditorCategoryId('new')} style={[styles.categoryChoice, { backgroundColor: editorCategoryId === 'new' ? readingTheme.accentSoft : readingTheme.surface }]}><Text style={[styles.newChoiceText, { color: readingTheme.accent }]}>＋ 新建</Text></CompactPillButton></ScrollView>{editorCategoryId === 'new' ? <><Text style={[styles.formLabel, { color: readingTheme.secondary }]}>名称</Text><TextInput value={editorName} onChangeText={setEditorName} maxLength={30} placeholder={editor.kind === 'location' ? '例如：老家、学校宿舍、上海' : '例如：上小学、上大学、工作'} placeholderTextColor={readingTheme.secondary} style={[styles.input, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><TimePixelColorPicker key={`${editor.kind}-${editor.range?.id ?? "new"}`} collapsible value={editorColor} onChange={setEditorColor} categories={snapshot.categories} kind={editor.kind} name={editorName} /></> : null}<View accessibilityRole="radiogroup" style={[styles.rangeModeSwitch, styles.recordMode, { backgroundColor: readingTheme.surface }]}>{(['day', 'range'] as const).map((mode) => <Pressable key={mode} accessibilityRole="radio" accessibilityState={{ checked: editorDateMode === mode }} onPress={() => { setEditorDateMode(mode); if (mode === 'day') setEditorEnd(editorStart); }} style={[styles.rangeModeChoice, editorDateMode === mode && styles.rangeModeChoiceActive]}><Text style={[styles.rangeModeChoiceText, editorDateMode === mode && styles.rangeModeChoiceTextActive]}>{mode === 'day' ? '一天' : '一段时间'}</Text></Pressable>)}</View><View style={styles.dateRow}><DateField label={editorDateMode === 'day' ? '日期' : '开始日期'} value={editorStart} onChange={(date) => { setEditorStart(date); if (editorDateMode === 'day' || date > editorEnd) setEditorEnd(date); }} minimumDate={EARLIEST_TIME_PIXEL_DATE} maximumDate={today} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} />{editorDateMode === 'range' ? <DateField label="结束日期" value={editorEnd} onChange={setEditorEnd} minimumDate={isTimePixelDate(editorStart) ? editorStart : EARLIEST_TIME_PIXEL_DATE} maximumDate={today} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /> : null}</View><Text style={[styles.formLabel, { color: readingTheme.secondary }]}>备注（选填）</Text><TextInput multiline value={editorNote} onChangeText={setEditorNote} maxLength={160} placeholder={editorDateMode === 'day' ? '写下这一天发生的事' : '写下这段时间发生的事'} placeholderTextColor={readingTheme.secondary} textAlignVertical="top" style={[styles.input, styles.noteInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Text style={[styles.overwriteHint, { color: readingTheme.secondary }]}>{'同类记录发生重叠时，新记录会替换重叠日期；另一条时间层不受影响。'}</Text><PrimaryButton disabled={saving} onPress={() => void saveRange()} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在保存…' : editor.range ? '保存修改' : '保存'}</ButtonLabel></PrimaryButton></> : deleteCandidate ? <View><Text style={[styles.sheetTitle, { color: readingTheme.text }]}>删除这段记录？</Text><Text style={[styles.confirmationCopy, { color: readingTheme.text }]}>{categoryById.get(deleteCandidate.categoryId)?.name ?? kindLabel(deleteCandidate.kind)}{`\n${formatRange(deleteCandidate.startDate, deleteCandidate.endDate)}`}</Text>{deleteNotice ? <Text accessibilityRole="alert" style={[styles.inlineError, { color: readingTheme.danger }]}>{deleteNotice}</Text> : null}<PrimaryButton disabled={saving} onPress={() => void removeRange()} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在删除…' : '确认删除'}</ButtonLabel></PrimaryButton><Pressable disabled={saving} onPress={() => { setDeleteCandidate(null); setDeleteNotice(null); }} style={styles.sheetCancel}><Text style={[styles.sheetCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable></View> : detail ?
+        <PixelDetail group={detail} today={today} ranges={detailRanges} categories={categoryById}
+          onCreate={openCreate} onEdit={openEdit} fromDay={singleDate === detail.key}
+          onRemove={range => { setDeleteNotice(null); setDeleteCandidate(range); }}
+          onExpand={unit => pushFrame({ start: detail.startDate, end: detail.endDate }, unit)} /> : null}
       </View>
     </CenteredPanel>
 
@@ -428,7 +501,7 @@ function CenteredPanel({ visible, onClose, backgroundColor, closeColor, resetKey
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.dialogKeyboard}>
       <Pressable accessible={false} onPress={onClose} style={styles.dialogOverlay}>
         <Pressable accessibilityViewIsModal onPress={(event) => event.stopPropagation()} style={[styles.dialogCard, { backgroundColor, maxHeight: Math.max(1, Math.min(680, height - spacing.xxl * 2)) }]}>
-          <Pressable accessibilityLabel="关闭弹窗" hitSlop={10} onPress={onClose} style={styles.dialogClose}><Text style={[styles.dialogCloseText, { color: closeColor }]}>×</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="关闭弹窗" hitSlop={10} onPress={onClose} style={styles.dialogClose}><Text style={[styles.dialogCloseText, { color: closeColor }]}>×</Text></Pressable>
           <ScrollView key={resetKey} bounces={false} keyboardShouldPersistTaps="handled" scrollEnabled={scrollEnabled} showsVerticalScrollIndicator={false} contentContainerStyle={contentContainerStyle}>{children}</ScrollView>
         </Pressable>
       </Pressable>
@@ -445,34 +518,13 @@ function DateField({ label, value, onChange, minimumDate, maximumDate, backgroun
   return <View style={styles.dateField}>{label ? <Text style={[styles.formLabel, { color: secondaryColor }]}>{label}</Text> : null}{Platform.OS === 'web' ? <TextInput value={value} onChangeText={onChange} placeholder="YYYY-MM-DD" placeholderTextColor={secondaryColor} style={[styles.input, { backgroundColor, color: textColor }]} /> : <><Pressable onPress={() => setVisible(true)} style={[styles.dateButton, { backgroundColor }]}><Text style={[styles.dateButtonText, { color: textColor }]}>{formatDate(value)}</Text><Text style={styles.dateButtonAction}>选择</Text></Pressable>{visible ? <DateTimePicker value={new Date(`${value}T12:00:00`)} mode="date" minimumDate={minimumDate ? new Date(`${minimumDate}T12:00:00`) : undefined} maximumDate={maximumDate ? new Date(`${maximumDate}T12:00:00`) : undefined} onChange={changed} /> : null}</>}</View>;
 }
 
-function YearWheelPicker({ value, onChange, minimumYear, maximumYear, surfaceColor, textColor, secondaryColor, includePresent = false }: { includePresent?: boolean; value: number; onChange: (year: number) => void; minimumYear: number; maximumYear: number; surfaceColor: string; textColor: string; secondaryColor: string }) {
-  const scrollRef = useRef<ScrollView>(null);
-  const positioned = useRef(false);
+function YearWheelPicker({ value, onChange, minimumYear, maximumYear, surfaceColor, includePresent = false }: { includePresent?: boolean; value: number; onChange: (year: number) => void; minimumYear: number; maximumYear: number; surfaceColor: string }) {
+  const { readingTheme } = useAppPreferences();
   const years = useMemo(() => [...(includePresent ? [maximumYear + 1] : []), ...Array.from({ length: maximumYear - minimumYear + 1 }, (_, index) => maximumYear - index)], [includePresent, maximumYear, minimumYear]);
-  const selectedIndex = Math.max(0, years.indexOf(value));
-  function scrollToIndex(index: number, animated: boolean) {
-    scrollRef.current?.scrollTo({ y: index * YEAR_WHEEL_ITEM_HEIGHT, animated });
-  }
-  function updateFromOffset(offset: number) {
-    const index = Math.max(0, Math.min(years.length - 1, Math.round(offset / YEAR_WHEEL_ITEM_HEIGHT)));
-    if (years[index] !== value) onChange(years[index]);
-  }
   return <View style={[styles.yearWheel, { backgroundColor: surfaceColor }]}>
-    <View pointerEvents="none" style={styles.yearWheelSelection} />
-    <ScrollView
-      ref={scrollRef}
-      nestedScrollEnabled
-      bounces={false}
-      decelerationRate="fast"
-      snapToInterval={YEAR_WHEEL_ITEM_HEIGHT}
-      showsVerticalScrollIndicator={false}
-      scrollEventThrottle={16}
-      onLayout={() => { if (!positioned.current) requestAnimationFrame(() => { scrollToIndex(selectedIndex, false); positioned.current = true; }); }}
-      onScroll={(event) => { if (positioned.current) updateFromOffset(event.nativeEvent.contentOffset.y); }}
-      contentContainerStyle={styles.yearWheelContent}
-    >
-      {years.map((year, index) => <Pressable accessibilityRole="radio" accessibilityState={{ checked: value === year }} key={year} onPress={() => scrollToIndex(index, true)} style={styles.yearWheelItem}><Text style={[styles.yearWheelText, { color: value === year ? textColor : secondaryColor }, value === year && styles.yearWheelTextActive]}>{year > maximumYear ? '至今' : `${year}年`}</Text></Pressable>)}
-    </ScrollView>
+    <View pointerEvents="none" style={[styles.yearWheelSelection, { backgroundColor: readingTheme.accentSoft }]} />
+    <NumberWheelColumn values={years} selected={value} suffix="年" visibleRows={5}
+      format={year => year > maximumYear ? '至今' : year + '年'} onSelect={onChange} />
   </View>;
 }
 
@@ -490,57 +542,81 @@ function useYearSwipeHandlers(enabled: boolean, onChangeYear: (distance: number)
   }).panHandlers, [enabled, onChangeYear]);
 }
 
-function YearSwipeRow({ panHandlers, style, children }: { panHandlers: ReturnType<typeof PanResponder.create>['panHandlers']; style: StyleProp<ViewStyle>; children: ReactNode }) {
-  return <View {...panHandlers} style={style}>{children}</View>;
-}
-
-function PixelCell({ group, unit, categoryById, categoryOrder, focusedCategory, readingBorder, surfaceMuted, width, selected, onPress }: { group: PixelGroup; unit: TimePixelUnit; categoryById: ReadonlyMap<string, TimePixelCategory>; categoryOrder: ReadonlyMap<string, number>; focusedCategory: TimePixelCategory | null; readingBorder: string; surfaceMuted: string; width: number; selected: boolean; onPress: () => void }) {
-  const knownCounts = Array.from(group.counts.entries()).flatMap(([categoryId, count]) => {
-    const category = categoryById.get(categoryId);
-    return category && count > 0 ? [{ category, count }] : [];
-  }).sort((left, right) => (categoryOrder.get(left.category.id) ?? Number.MAX_SAFE_INTEGER) - (categoryOrder.get(right.category.id) ?? Number.MAX_SAFE_INTEGER));
-  const unknown = group.counts.get('__unknown') ?? 0;
-  const future = group.counts.get('__future') ?? 0;
-  const label = labelForPixelGroup(group, unit);
-  const isMonthMarker = unit === 'day' && label !== '';
-  const firstCategory = knownCounts[0]?.category;
-  const monthTextColor = firstCategory && (!focusedCategory || focusedCategory.id === firstCategory.id)
-    ? timePixelTextColor(firstCategory.colorToken)
-    : colors.primary;
-  return <Pressable accessibilityLabel={`${formatRange(group.startDate, group.endDate)}${group.hasNote ? '，包含备注' : ''}，点击查看详情`} onPress={onPress} style={[styles.pixelPressable, { width }, selected && styles.pixelSelected]}>
-    <View style={[styles.pixel, { width, height: unit === 'day' ? width : Math.max(38, width * 0.72), backgroundColor: surfaceMuted }]}>
-      <View style={styles.pixelSegments}>{knownCounts.map(({ category, count }) => <View key={category.id} style={{ flex: count, backgroundColor: categoryColor(category.colorToken), opacity: focusedCategory && focusedCategory.id !== category.id ? 0.35 : 1 }} />)}{unknown ? <View style={{ flex: unknown, backgroundColor: readingBorder }} /> : null}{future ? <View style={{ flex: future, backgroundColor: surfaceMuted }} /> : null}</View>
-      {future === group.totalDays ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderWidth: StyleSheet.hairlineWidth, borderColor: readingBorder, borderRadius: 3 }]} /> : null}
-      {label ? <View pointerEvents="none" style={styles.pixelLabelContainer}><Text allowFontScaling={!isMonthMarker} style={[styles.pixelLabel, isMonthMarker && styles.monthPixelLabel, isMonthMarker && { color: monthTextColor }, isMonthMarker && monthTextColor !== '#FFFFFF' && styles.pixelLabelWithoutShadow]}>{label}</Text></View> : null}
-    </View>
-  </Pressable>;
-}
-
 const styles = StyleSheet.create({
-  filterScroll: { flex: 1, minWidth: 0 },
-  rangeWheels: { flexDirection: 'row', gap: spacing.md }, rangeWheelColumn: { flex: 1, minWidth: 0 }, wheelCaption: { fontSize: 11, textAlign: 'center', marginBottom: spacing.sm },
-  yearNavigation: { flexDirection: 'row', alignItems: 'center' }, yearArrow: { minWidth: 32, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
+  scope: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between', minHeight: 36 },
+  jump: { minHeight: 44, justifyContent: 'center' },
+  weekdays: { flexDirection: 'row', paddingHorizontal: spacing.md, paddingVertical: spacing.sm, gap: 6 },
+  weekday: { flex: 1, fontSize: 11, textAlign: 'center' },
+  rangeWheels: { flexDirection: 'row', gap: spacing.md },
+  rangeWheelColumn: { flex: 1, minWidth: 0 },
+  wheelCaption: { fontSize: 11, textAlign: 'center', marginBottom: spacing.sm },
+  yearNavigation: { flexDirection: 'row', alignItems: 'center' },
+  yearArrow: { minWidth: 32, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
   recordMode: { marginTop: spacing.md, marginBottom: 0 },
   confirmationCopy: { fontSize: 12, lineHeight: 22 },
-  pageNotice: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginHorizontal: spacing.md, marginTop: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radii.md }, pageNoticeText: { flex: 1, fontSize: 10, lineHeight: 16 }, pageNoticeAction: { color: colors.primary, fontSize: 10, fontWeight: '700' },
-  inlineNotice: { marginBottom: spacing.md, padding: spacing.md, borderRadius: radii.md }, inlineNoticeTitle: { fontSize: 11, fontWeight: '700' }, inlineNoticeMessage: { marginTop: 3, fontSize: 10, lineHeight: 16 }, inlineError: { marginTop: spacing.md, color: colors.danger, fontSize: 10, lineHeight: 16, textAlign: 'center' },
-  dialogKeyboard: { flex: 1 }, dialogOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, backgroundColor: colors.overlay }, dialogCard: { width: '100%', maxWidth: 440, overflow: 'hidden', borderRadius: radii.lg, elevation: 14, shadowColor: '#000000', shadowOpacity: 0.18, shadowRadius: 18, shadowOffset: { width: 0, height: 6 } }, dialogContent: { paddingHorizontal: spacing.xl, paddingTop: spacing.xxl, paddingBottom: spacing.xl }, dialogClose: { position: 'absolute', zIndex: 2, top: spacing.sm, right: spacing.sm, width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill }, dialogCloseText: { fontSize: 24, lineHeight: 28, fontWeight: '300' },
-  yearHeader: { minHeight: 40, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: StyleSheet.hairlineWidth },
+  pageNotice: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginHorizontal: spacing.md, marginTop: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radii.md },
+  pageNoticeText: { flex: 1, fontSize: 10, lineHeight: 16 },
+  pageNoticeAction: { color: colors.primary, fontSize: 10, fontWeight: '700' },
+  inlineNotice: { marginBottom: spacing.md, padding: spacing.md, borderRadius: radii.md },
+  inlineNoticeTitle: { fontSize: 11, fontWeight: '700' },
+  inlineNoticeMessage: { marginTop: 3, fontSize: 10, lineHeight: 16 },
+  inlineError: { marginTop: spacing.md, color: colors.danger, fontSize: 10, lineHeight: 16, textAlign: 'center' },
+  dialogKeyboard: { flex: 1 },
+  dialogOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, backgroundColor: colors.overlay },
+  dialogCard: { width: '100%', maxWidth: 440, overflow: 'hidden', borderRadius: radii.lg, elevation: 14, shadowColor: '#000000', shadowOpacity: 0.18, shadowRadius: 18, shadowOffset: { width: 0, height: 6 } },
+  dialogContent: { paddingHorizontal: spacing.xl, paddingTop: spacing.xxl, paddingBottom: spacing.xl },
+  dialogClose: { position: 'absolute', zIndex: 2, top: spacing.sm, right: spacing.sm, width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill },
+  dialogCloseText: { fontSize: 24, lineHeight: 28, fontWeight: '300' },
+  yearHeader: { borderTopLeftRadius: radii.lg, borderTopRightRadius: radii.lg, minHeight: 40, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: StyleSheet.hairlineWidth },
   yearTitle: { fontFamily: fonts.serif, fontSize: 13, fontWeight: '600' },
   yearAction: { minHeight: 36, paddingLeft: spacing.md, justifyContent: 'center' },
-  returnButton: { minHeight: 36, justifyContent: 'center', marginBottom: spacing.xs },
   returnText: { fontSize: 11, color: colors.primary, fontWeight: '600' },
-  drillRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md },
-  drillButton: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radii.md },
-  safe: { flex: 1 }, failureText: { fontSize: 11, lineHeight: 18, textAlign: 'center' },
-
-  list: { paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: 44 }, controlsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md }, rangeButton: { minHeight: 34, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.pill }, rangeButtonText: { color: colors.primary, fontSize: 11, fontWeight: '700' }, chevron: { width: 6, height: 6, marginTop: -3, marginRight: 2, borderRightWidth: 1.5, borderBottomWidth: 1.5, borderColor: colors.primary, transform: [{ rotate: '45deg' }] }, segmented: { flexDirection: 'row', padding: 2, borderRadius: radii.pill }, segment: { minWidth: 38, minHeight: 30, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill }, segmentActive: { backgroundColor: colors.primary }, segmentText: { color: colors.textSecondary, fontSize: 11, fontWeight: '600' }, segmentTextActive: { color: '#FFFFFF', fontWeight: '700' },
-  modeRow: { flexDirection: 'row', marginTop: spacing.md, marginBottom: spacing.xs }, modeButton: { flex: 1, minHeight: 38, alignItems: 'center', justifyContent: 'center', borderBottomWidth: 2 }, modeText: { fontSize: 12, fontWeight: '700' }, filterLine: { height: 40, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xs }, filterRow: { alignItems: 'center', gap: spacing.xs }, filterChip: { height: buttonMetrics.compactHeight, maxWidth: 150, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: spacing.md, borderRadius: radii.pill }, filterText: { color: colors.textSecondary, fontSize: 10 }, filterTextActive: { color: colors.primary, fontWeight: '700' }, swatch: { width: 9, height: 9, borderRadius: 3 }, manageButton: { width: buttonMetrics.iconSize, height: buttonMetrics.iconSize, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill },
-  pixelCard: { borderTopLeftRadius: radii.lg, borderTopRightRadius: radii.lg, paddingHorizontal: spacing.md, paddingTop: spacing.md, paddingBottom: spacing.sm }, summaryRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: spacing.md }, summaryLabel: { fontSize: 10 }, summaryValue: { flexDirection: 'row', alignItems: 'baseline', gap: 5, marginTop: 0 }, summaryNumber: { fontFamily: fonts.serif, fontSize: 29, fontWeight: '600', lineHeight: 34 }, summaryUnit: { fontSize: 11 }, summaryMeta: { alignItems: 'flex-end', gap: 2, maxWidth: 156, marginTop: spacing.xs }, summaryMetaText: { fontSize: 9, textAlign: 'right' },
-  pixelRow: { flexDirection: 'row', paddingHorizontal: spacing.md, backgroundColor: colors.surface }, pixelPressable: { paddingBottom: 3 }, pixel: { position: 'relative', overflow: 'hidden', borderRadius: 3 }, pixelSegments: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, flexDirection: 'row' }, pixelLabelContainer: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }, pixelLabel: { color: '#FFFFFF', fontSize: 10, fontWeight: '700', textAlign: 'center', textShadowColor: '#00000070', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 }, monthPixelLabel: { opacity: 0.65, fontSize: 8, fontWeight: '600', textShadowRadius: 0.5 }, pixelLabelWithoutShadow: { textShadowColor: 'transparent', textShadowRadius: 0 }, pixelSelected: { opacity: 0.56 },
-  axis: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: spacing.sm, backgroundColor: colors.surface, borderBottomLeftRadius: radii.lg, borderBottomRightRadius: radii.lg }, axisText: { fontSize: 8 }, legend: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, paddingTop: spacing.lg }, legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 }, legendText: { fontSize: 9 }, addButton: { marginTop: spacing.lg }, emptyPixels: { padding: spacing.xl },
-  sheetTitle: { marginBottom: spacing.lg, fontFamily: fonts.serif, fontSize: 18, fontWeight: '600', textAlign: 'center' }, formSheetTitle: { marginBottom: spacing.xs }, firstFormLabel: { marginTop: 0 }, rangeDialogContent: { paddingHorizontal: spacing.xl, paddingTop: spacing.xxl, paddingBottom: spacing.xl }, rangeModeSwitch: { flexDirection: 'row', padding: 3, borderRadius: radii.md, marginBottom: spacing.lg }, rangeModeChoice: { flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: radii.sm }, rangeModeChoiceActive: { backgroundColor: colors.primary }, rangeModeChoiceText: { color: colors.textSecondary, fontSize: 11 }, rangeModeChoiceTextActive: { color: '#FFFFFF', fontWeight: '700' }, yearWheel: { height: YEAR_WHEEL_ITEM_HEIGHT * 5, overflow: 'hidden', borderRadius: radii.md }, yearWheelContent: { paddingVertical: YEAR_WHEEL_ITEM_HEIGHT * 2 }, yearWheelSelection: { position: 'absolute', zIndex: 0, top: YEAR_WHEEL_ITEM_HEIGHT * 2, left: spacing.sm, right: spacing.sm, height: YEAR_WHEEL_ITEM_HEIGHT, borderRadius: radii.md, backgroundColor: colors.primarySoft }, yearWheelItem: { zIndex: 1, height: YEAR_WHEEL_ITEM_HEIGHT, alignItems: 'center', justifyContent: 'center' }, yearWheelText: { fontSize: 12 }, yearWheelTextActive: { color: colors.primary, fontSize: 16, fontWeight: '700' }, rangeApply: { marginTop: spacing.lg },
-  detailRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.sm, padding: spacing.md, borderRadius: radii.md }, detailBar: { width: 4, borderRadius: 2 }, detailCopy: { flex: 1 }, detailKind: { fontSize: 9 }, detailName: { marginTop: 2, fontSize: 13, fontWeight: '700' }, detailDates: { marginTop: 3, fontSize: 9 }, detailNote: { marginTop: spacing.sm, fontSize: 11, lineHeight: 17 }, detailActions: { justifyContent: 'space-between', alignItems: 'flex-end' }, detailEdit: { color: colors.primary, fontSize: 10, fontWeight: '700' }, detailDelete: { color: colors.danger, fontSize: 10 }, emptyDetail: { paddingVertical: spacing.xxl, fontSize: 11, textAlign: 'center' },
-  formLabel: { marginTop: spacing.md, marginBottom: spacing.sm, fontSize: 10 }, categoryRow: { minHeight: buttonMetrics.minimumTouchTarget, alignItems: 'center', gap: spacing.xs }, categoryChoice: { gap: 6 }, categoryChoiceText: { fontSize: 10 }, newChoiceText: { color: colors.primary, fontSize: 10, fontWeight: '700' }, input: { minHeight: 46, paddingHorizontal: spacing.md, borderRadius: radii.md, fontSize: 13 }, noteInput: { minHeight: 92, paddingTop: spacing.md }, dateRow: { flexDirection: 'row', gap: spacing.md }, dateField: { flex: 1 }, dateButton: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.md }, dateButtonText: { fontSize: 11 }, dateButtonAction: { color: colors.primary, fontSize: 9, fontWeight: '700' }, overwriteHint: { marginTop: spacing.md, fontSize: 9, lineHeight: 15 }, sheetPrimary: { marginTop: spacing.xl }, sheetCancel: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: spacing.sm }, sheetCancelText: { fontSize: 11 },
-  disabledText: { opacity: 0.32 }, managerSection: { marginTop: spacing.xl, marginBottom: spacing.xs, fontFamily: fonts.serif, fontSize: 14, fontWeight: '600' }, managerRow: { minHeight: 52, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth }, managerSwatch: { width: 18, height: 18, borderRadius: 6 }, managerName: { flex: 1, marginLeft: spacing.md, fontSize: 12 }, managerAction: { fontSize: 10 }, managerEmpty: { paddingVertical: spacing.md, fontSize: 10 },
+  safe: { flex: 1 },
+  failureText: { fontSize: 11, lineHeight: 18, textAlign: 'center' },
+  list: { maxWidth: 720, width: '100%', alignSelf: 'center', paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: 44 },
+  controlsRow: { marginVertical: spacing.sm, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
+  rangeButton: { minHeight: 44, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.pill },
+  rangeButtonText: { flexShrink: 1, color: colors.primary, fontSize: 11, fontWeight: '700' },
+  chevron: { width: 6, height: 6, marginTop: -3, marginRight: 2, borderRightWidth: 1.5, borderBottomWidth: 1.5, borderColor: colors.primary, transform: [{ rotate: '45deg' }] },
+  swatch: { width: 9, height: 9, borderRadius: 3 },
+  axisText: { fontSize: 11 },
+  legend: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, paddingTop: spacing.lg },
+  legendText: { fontSize: 11 },
+  addButton: { marginTop: spacing.lg },
+  emptyPixels: { padding: spacing.xl },
+  sheetTitle: { marginBottom: spacing.lg, fontFamily: fonts.serif, fontSize: 18, fontWeight: '600', textAlign: 'center' },
+  formSheetTitle: { marginBottom: spacing.xs },
+  firstFormLabel: { marginTop: 0 },
+  rangeDialogContent: { paddingHorizontal: spacing.xl, paddingTop: spacing.xxl, paddingBottom: spacing.xl },
+  rangeModeSwitch: { flexDirection: 'row', padding: 3, borderRadius: radii.md, marginBottom: spacing.lg },
+  rangeModeChoice: { flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: radii.sm },
+  rangeModeChoiceActive: { backgroundColor: colors.primary },
+  rangeModeChoiceText: { color: colors.textSecondary, fontSize: 11 },
+  rangeModeChoiceTextActive: { color: '#FFFFFF', fontWeight: '700' },
+  yearWheel: { height: YEAR_WHEEL_ITEM_HEIGHT * 5, overflow: 'hidden', borderRadius: radii.md },
+  yearWheelSelection: { position: 'absolute', zIndex: 0, top: YEAR_WHEEL_ITEM_HEIGHT * 2, left: spacing.sm, right: spacing.sm, height: YEAR_WHEEL_ITEM_HEIGHT, borderRadius: radii.md, backgroundColor: colors.primarySoft },
+  rangeApply: { marginTop: spacing.lg },
+  formLabel: { marginTop: spacing.md, marginBottom: spacing.sm, fontSize: 10 },
+  categoryRow: { minHeight: buttonMetrics.minimumTouchTarget, alignItems: 'center', gap: spacing.xs },
+  categoryChoice: { gap: 6 },
+  categoryChoiceText: { fontSize: 10 },
+  newChoiceText: { color: colors.primary, fontSize: 10, fontWeight: '700' },
+  input: { minHeight: 46, paddingHorizontal: spacing.md, borderRadius: radii.md, fontSize: 13 },
+  noteInput: { minHeight: 92, paddingTop: spacing.md },
+  dateRow: { flexDirection: 'row', gap: spacing.md },
+  dateField: { flex: 1 },
+  dateButton: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.md },
+  dateButtonText: { fontSize: 11 },
+  dateButtonAction: { color: colors.primary, fontSize: 9, fontWeight: '700' },
+  overwriteHint: { marginTop: spacing.md, fontSize: 9, lineHeight: 15 },
+  sheetPrimary: { marginTop: spacing.xl },
+  sheetCancel: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: spacing.sm },
+  sheetCancelText: { fontSize: 11 },
+  disabledText: { opacity: 0.32 },
+  managerSection: { marginTop: spacing.xl, marginBottom: spacing.xs, fontFamily: fonts.serif, fontSize: 14, fontWeight: '600' },
+  managerRow: { minHeight: 52, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth },
+  managerSwatch: { width: 18, height: 18, borderRadius: 6 },
+  managerName: { flex: 1, marginLeft: spacing.md, fontSize: 12 },
+  managerAction: { fontSize: 10 },
+  managerEmpty: { paddingVertical: spacing.md, fontSize: 10 },
 });

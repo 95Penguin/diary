@@ -1,3 +1,5 @@
+import { router } from 'expo-router';
+import { dayRoute } from '@/utils/review-navigation';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -39,7 +41,7 @@ export function Activity({ current, heatmap }: { current: StatisticsSnapshot; he
       onPress={() => viewRecords(new Date(streakStart + 'T12:00:00'), new Date(streakEnd + 'T12:00:00'))} />}
     {busiestDay && (current.period === 'year' || busiestDay.count > 1) && <ActivityRow title="记录最多的一天"
       text={monthDay(busiestDay.key) + ' · ' + busiestDay.count + ' 条'}
-      onPress={() => viewRecords(new Date(busiestDay.key + 'T12:00:00'))} />}
+      onPress={() => router.push(dayRoute(busiestDay.key))} />}
   </View>;
 }
 

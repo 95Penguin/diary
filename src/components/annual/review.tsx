@@ -1,3 +1,4 @@
+import { ReviewLinks } from '@/components/review-links';
 import type { Href } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 
@@ -37,6 +38,7 @@ export function AnnualReview({ overview, annual, chooseYear }: ReviewProps & { c
       <SettingRow title="这一年的睡眠" description={annual.sleep.count + ' 晚有记录 · 平均入睡 ' + annual.sleep.average}
         route={('/sleep-log/stats?year=' + year) as Href} />
     </View>}
+    <ReviewLinks current={current} />
     {hasActivity && <Comparison overview={overview} />}
   </>;
 }

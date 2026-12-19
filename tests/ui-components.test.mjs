@@ -6,6 +6,7 @@ import { jsx, jsxs, Fragment } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { formatListDateTime } from '../src/utils/date.ts';
 import { encodeEntryDateRange, localDateKey } from '../src/utils/entry-time-range.ts';
+import { dayRoute } from '../src/utils/review-navigation.ts';
 import { buildHeatmapGrid } from '../src/utils/memory-insights.ts';
 import { monthDay } from '../src/utils/summary-period.ts';
 
@@ -139,7 +140,7 @@ test('annual heatmaps share leap-day selection and open a local date range with 
   const routes = [];
   const dates = { encodeEntryDateRange, localDateKey };
   const search = loadComponent('../annual/record-search.ts', {
-    router: { push: route => routes.push(route) }, dependencies: { '@/utils/entry-time-range': dates },
+    router: { push: route => routes.push(route) }, dependencies: { '@/utils/entry-time-range': dates, '@/utils/review-navigation': { dayRoute } },
   });
   const day = new Date(2024, 1, 29);
   for (const data of [new Map([['2-29', 3]]), [{ key: '2024-02-29', count: 3 }, { key: '2024-03-01', count: 0 }]]) {
@@ -158,7 +159,10 @@ test('annual heatmaps share leap-day selection and open a local date range with 
     assert.equal(buttons.length, 1);
     assert.equal(buttons[0].props.accessibilityLabel, '2024年2月29日，3条记录');
     buttons[0].props.onPress();
-    render()[1].props.children[0].props.onPress();
+    const [records, detail] = render()[1].props.children[0].props.children;
+    detail.props.onPress();
+    assert.equal(routes.at(-1), '/day?date=2024-02-29');
+    records.props.onPress();
     assert.equal(routes.at(-1).pathname, '/search');
     assert.equal(routes.at(-1).params.time, 'range:2024-02-29:2024-02-29');
   }

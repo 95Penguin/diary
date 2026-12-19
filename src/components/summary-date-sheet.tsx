@@ -10,6 +10,7 @@ import { FIRST_SUMMARY_YEAR, summaryDate, summaryPeriodLabel, type ShortPeriod }
 
 type Props = {
   period: ShortPeriod;
+  forDay?: boolean;
   value: Date;
   today: Date;
   onClose: () => void;
@@ -45,7 +46,7 @@ export function DateStep({ label, value, minimum, maximum, onSelect }: {
   </View>;
 }
 
-export function SummaryDateSheet({ period, value, today, onClose, onSelect }: Props) {
+export function SummaryDateSheet({ period, value, today, onClose, onSelect, forDay }: Props) {
   const { readingTheme: theme } = useAppPreferences();
   const { width, fontScale } = useWindowDimensions();
   // Preserve a preferred day while scrolling past a shorter month.
@@ -92,10 +93,10 @@ export function SummaryDateSheet({ period, value, today, onClose, onSelect }: Pr
       {week && <NumberWheelColumn visibleRows={WHEEL_ROWS} values={days} selected={day} suffix={compact ? '' : '日'} onSelect={n => change('day', n)} />}
     </View>}
     <Text accessibilityLiveRegion="polite" style={[styles.preview, { color: theme.accent }]}>
-      {summaryPeriodLabel(period, draft, today)}
+      {forDay ? draft.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }) : summaryPeriodLabel(period, draft, today)}
     </Text>
     <PrimaryButton onPress={() => onSelect(draft)}>
-      <ButtonLabel>{week ? '查看周总结' : '查看月总结'}</ButtonLabel>
+      <ButtonLabel>{forDay ? '查看这一天' : week ? '查看周总结' : '查看月总结'}</ButtonLabel>
     </PrimaryButton>
   </BottomSheet>;
 }

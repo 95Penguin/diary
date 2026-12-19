@@ -17,6 +17,7 @@ import { countEntryLinks, getPendingText, createFollowUpWithImages, deleteEntry,
 import { EntryActionModal } from '@/components/entry-action-modal';
 import type { Entry, FollowUp } from '@/domain/journal';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
+import { dayRoute, reviewDate, reviewRoute } from '@/utils/review-navigation';
 import { encodeEntryDateRange } from '@/utils/entry-time-range';
 import { dateKey, formatFullDate, formatShortDateTime } from '@/utils/date';
 import { deleteJournalImage, persistJournalImage } from '@/utils/image-storage';
@@ -279,7 +280,8 @@ export default function EntryDetailScreen() {
     if (!entry) return;
     Keyboard.dismiss();
     const day = dateKey(entry.occurredAt);
-    router.push({ pathname: '/search', params: { time: encodeEntryDateRange(day, day) } });
+    if (reviewDate(day, dateKey(new Date().toISOString()))) router.push(dayRoute(day));
+    else router.push({ pathname: '/search', params: { time: encodeEntryDateRange(day, day) } });
   }
 
   function editEntry() {
@@ -404,7 +406,7 @@ export default function EntryDetailScreen() {
         </GestureHandlerRootView>
       </Modal>
       <EntryActionModal visible={entryMenuVisible} onRelated={() => openRelated()} onClose={() => setEntryMenuVisible(false)} onEdit={editEntry} onDelete={deleteCurrentEntry} onHistory={() => { setEntryMenuVisible(false); router.push({ pathname: '/history/[id]', params: { id: entry.id } }); }} onShare={() => { setEntryMenuVisible(false); router.push(`/share-card?id=${encodeURIComponent(entry.id)}` as Href); }} />
-      <AppDialog visible={Boolean(litLocation)} title="🍃 新地点已点亮" message={`你在“${litLocation}”留下了第一条足迹。`} onClose={() => setLitLocation('')} actions={[{ label: '继续记录', onPress: () => setLitLocation('') }, { label: '查看地图', tone: 'primary', onPress: () => { setLitLocation(''); router.push('/footprint-map' as Href); } }]} />
+      <AppDialog visible={Boolean(litLocation)} title="🍃 新地点已点亮" message={`你在“${litLocation}”留下了第一条足迹。`} onClose={() => setLitLocation('')} actions={[{ label: '继续记录', onPress: () => setLitLocation('') }, { label: '查看地图', tone: 'primary', onPress: () => { setLitLocation(''); const day = dateKey(entry.occurredAt); router.push(reviewRoute('footprint-map', { start: day, end: day })); } }]} />
       <AppDialog visible={mediaMenuVisible} title="添加图片或视频" message="最多添加 5 个；拍照会打开系统相机，可切换照片或视频模式。" onClose={() => setMediaMenuVisible(false)} actions={[{ label: '相册', onPress: () => { setMediaMenuVisible(false); void pickFollowUpImages(); } }, { label: '拍照', onPress: () => { setMediaMenuVisible(false); void captureFollowUpMedia(); } }]} />
       <AppDialog visible={Boolean(followUpAction)} title={confirmingFollowUpDelete ? '删除这条后续？' : '后续操作'} message={confirmingFollowUpDelete ? '删除后将无法恢复。' : undefined} onClose={() => { setFollowUpAction(null); setConfirmingFollowUpDelete(false); }} actions={confirmingFollowUpDelete ? [{ label: '取消', onPress: () => setConfirmingFollowUpDelete(false) }, { label: '删除', tone: 'danger', onPress: async () => { if (!followUpAction) return; try { const images = await deleteFollowUp(db, followUpAction.id); images.forEach(deleteJournalImage); setFollowUpAction(null); setConfirmingFollowUpDelete(false); await load(); } catch { await showAppDialog({ title: '删除失败', message: '这条后续暂时无法删除，请稍后重试。' }); } } }] : [{ label: '编辑', tone: 'primary', onPress: () => { if (!followUpAction) return; setEditingFollowUp(followUpAction); setEditValue(followUpAction.content); setEditFollowUpImages(followUpAction.images); setFollowUpAction(null); } }, { label: '删除', tone: 'danger', onPress: () => setConfirmingFollowUpDelete(true) }]} />
     </KeyboardAvoidingView>

@@ -17,6 +17,7 @@ import { useAppPreferences } from '@/preferences/app-preferences';
 import { fonts, spacing } from '@/theme/tokens';
 import { localDateKey, parseLocalDateKey } from '@/utils/entry-time-range';
 import { adjacentSummaryDate, FIRST_SUMMARY_YEAR, summaryPeriodLabel } from '@/utils/summary-navigation';
+import { reviewDate } from '@/utils/review-navigation';
 import { initialReviewYear } from '@/utils/summary-period';
 
 const PERIODS: { value: StatisticsPeriod; label: string }[] = [
@@ -36,14 +37,15 @@ function useSummaryForRange(period: StatisticsPeriod, start: string) {
 }
 
 export default function SummariesScreen() {
-  const params = useLocalSearchParams<{ period?: string; year?: string }>();
+  const params = useLocalSearchParams<{ period?: string; year?: string; date?: string }>();
   const { readingTheme: theme } = useAppPreferences();
   const [period, setPeriod] = useState(() => validPeriod(params.period));
   const [year, setYear] = useState(() => initialReviewYear(params.year, new Date().getFullYear()));
   // Week and month share a date. A day the user explicitly picked takes
   // precedence over a page reached via the arrows. The annual tab stays independent.
-  const [pageDate, setPageDate] = useState<string | null>(null);
-  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const requested = reviewDate(params.date, localDateKey(new Date()));
+  const [pageDate, setPageDate] = useState<string | null>(requested);
+  const [selectedDay, setSelectedDay] = useState<string | null>(requested);
   const [picker, setPicker] = useState(false);
   const [exporting, setExporting] = useState(false);
   const today = new Date();
@@ -80,7 +82,7 @@ export default function SummariesScreen() {
 
   function arrow(delta: -1 | 1) {
     const nextYear = delta > 0 ? years.find(option => option.year > year)
-      : years[years.findIndex(option => option.year === year) - 1];
+      : years.filter(option => option.year < year).at(-1);
     const disabled = period === 'year' ? !nextYear : delta === 1 ? current : Date.parse(start) <= new Date(FIRST_SUMMARY_YEAR, 0, 1).getTime();
     return <IconButton accessibilityLabel={(delta > 0 ? '下' : '上') + (period === 'year' ? '一年' : period === 'month' ? '个月' : '一周')}
       disabled={disabled} accessibilityState={{ disabled }} onPress={() => {

@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { dayRoute } from '@/utils/review-navigation';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -152,7 +153,7 @@ export default function SleepHistoryScreen() {
       <View style={styles.monthSummary}><Text style={[styles.summaryCount, { color: readingTheme.text }]}>{monthReady ? records.length : '—'}</Text><Text style={[styles.summaryLabel, { color: readingTheme.secondary }]}>晚有记录</Text><Text style={[styles.summaryAside, { color: readingTheme.secondary }]}>本月</Text></View>
       {saveNotice ? <Text accessibilityLiveRegion="polite" style={[styles.saveNotice, { color: readingTheme.accent }]}>{saveNotice}</Text> : null}
       {loadFailed ? <Pressable accessibilityRole="button" accessibilityLabel="重新加载睡眠历史" onPress={() => void load()} style={[styles.empty, { backgroundColor: readingTheme.surface }]}><Text style={[styles.emptyTitle, { color: readingTheme.secondary }]}>暂时无法读取，点击重试</Text></Pressable> : !monthReady ? <View style={styles.empty}><ActivityIndicator accessibilityLabel="正在读取睡眠历史" color={readingTheme.accent} /></View> : records.length ? <View style={[styles.recordList, { backgroundColor: readingTheme.surface }]}>
-        {records.map((record, index) => <Pressable key={record.id} accessibilityRole="button" accessibilityLabel={`${nightLabel(record.nightDate)} ${timeLabel(record.occurredAt)}，长按编辑或删除`} onLongPress={() => void manageRecord(record)} delayLongPress={350} style={({ pressed }) => [styles.recordRow, index > 0 && { borderTopColor: readingTheme.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && styles.rowPressed]}>
+        {records.map((record, index) => <Pressable key={record.id} accessibilityRole="button" accessibilityLabel={`${nightLabel(record.nightDate)} ${timeLabel(record.occurredAt)}，查看日期详情，长按编辑或删除`} onPress={() => router.push(dayRoute(record.nightDate))} onLongPress={() => void manageRecord(record)} delayLongPress={350} style={({ pressed }) => [styles.recordRow, index > 0 && { borderTopColor: readingTheme.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && styles.rowPressed]}>
           <View style={styles.recordInfo}><Text style={[styles.recordDate, { color: readingTheme.text }]}>{nightLabel(record.nightDate)}</Text></View>
           <Text style={[styles.recordTime, { color: readingTheme.text }]}>{timeLabel(record.occurredAt)}</Text>
         </Pressable>)}

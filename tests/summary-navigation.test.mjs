@@ -7,6 +7,7 @@ import ts from 'typescript';
 
 import * as ranges from '../src/database/statistics-range.ts';
 import * as dates from '../src/utils/entry-time-range.ts';
+import * as review from '../src/utils/review-navigation.ts';
 import * as navigation from '../src/utils/summary-navigation.ts';
 import * as period from '../src/utils/summary-period.ts';
 
@@ -52,7 +53,7 @@ function mount(file, props = {}, fontScale = 1.5) {
     },
     'react-native': { Pressable: 'Press', Text: 'Text', StyleSheet: { create: s => s },
       useWindowDimensions: () => ({ width: 320, fontScale }) },
-    'expo-router': { useLocalSearchParams: () => ({ period: 'week' }) },
+    'expo-router': { useLocalSearchParams: () => props.params ?? { period: 'week' } },
     '@/components/annual/review': { AnnualReview: 'Annual', ExportReview: 'Export' },
     '@/components/annual/year-picker-sheet': { YearPickerSheet: 'Years' },
     '@/components/summary-date-sheet': { SummaryDateSheet: 'Sheet' },
@@ -64,6 +65,7 @@ function mount(file, props = {}, fontScale = 1.5) {
     '@/database/statistics-repository': ranges,
     '@/preferences/app-preferences': { useAppPreferences: () => ({ readingTheme: {} }) },
     '@/theme/tokens': { fonts: {}, spacing: { xl: 20 }, radii: {} },
+    '@/utils/review-navigation': review,
     '@/utils/summary-navigation': navigation,
     '@/utils/summary-period': period,
     '@/utils/entry-time-range': dates,
@@ -172,4 +174,15 @@ test('month navigation carries the date to the right week and rejects future jum
   find('Header')[0].action.onPress();
   assert.equal(key(find('Stats')[0].overview.current.anchor), '2026-05-01');
   assert.equal(find('Arrow')[1].disabled, true);
+});
+
+test('a date detail link opens the matching week, month or year and ignores a future date', () => {
+  for (const [kind, anchor] of [['week', '2024-12-30'], ['month', '2025-01-01'], ['year', '2025-01-01']]) {
+    const find = mount('app/summaries', review.summaryRoute(kind, '2025-01-02'));
+    const page = find(kind === 'year' ? 'Annual' : 'Stats')[0];
+    assert.equal(key(page.overview.current.anchor), anchor);
+    if (kind !== 'year') assert.equal(page.selectedDay, '2025-01-02');
+  }
+  const find = mount('app/summaries', review.summaryRoute('week', '2026-05-08'));
+  assert.equal(find('Stats')[0].selectedDay, null);
 });

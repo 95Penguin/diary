@@ -1,3 +1,5 @@
+import { router } from 'expo-router';
+import { dayRoute, reviewDate } from '@/utils/review-navigation';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, FlatList, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
@@ -142,6 +144,8 @@ function CalendarViewComponent({ todayKey, refreshKey, selected, onSelect, onOpe
     </Animated.View>
     <View style={[styles.selectedHeader, { borderTopColor: readingTheme.border }]}>
       <Text style={[styles.selectedCount, { color: readingTheme.secondary }]}>{dateLoading ? (dateLoadError ? '读取失败' : '读取中…') : `${orderedSelectedEntries.length} 条记录`}</Text>
+      {reviewDate(selected, todayKey) && <Pressable accessibilityRole="button" hitSlop={7}
+        onPress={() => router.push(dayRoute(selected))}><Text style={[styles.selectedCount, { color: readingTheme.accent }]}>日期详情 ›</Text></Pressable>}
       {orderedSelectedEntries.length > 1 ? <Pressable accessibilityLabel={`当前${calendarOrder === 'asc' ? '正序' : '倒序'}，点击切换`} hitSlop={8} onPress={toggleCalendarOrder} style={[styles.calendarOrderButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.calendarOrderText, { color: readingTheme.accent }]}>{calendarOrder === 'asc' ? '正序' : '倒序'}</Text><View style={styles.calendarOrderChevron} /></Pressable> : null}
     </View>{dateLoadError ? <Pressable onPress={() => setCalendarRetry((value) => value + 1)} style={styles.calendarFailure}><Text style={styles.calendarFailureText}>这一天暂时没有加载出来，点按重试</Text></Pressable> : null}</>;
 

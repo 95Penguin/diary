@@ -16,11 +16,12 @@ function comparison(report: SleepReport, annual: boolean) {
 
 const HEIGHT = 104;
 
-export function SleepTrend({ report, annual, selected, onSelect }: {
+export function SleepTrend({ report, annual, selected, onSelect, onOpen }: {
   report: SleepReport;
   annual: boolean;
   selected: string | null;
   onSelect: (key: string) => void;
+  onOpen: (key: string) => void;
 }) {
   const { readingTheme: theme } = useAppPreferences();
   const [width, setWidth] = useState(0);
@@ -106,7 +107,10 @@ export function SleepTrend({ report, annual, selected, onSelect }: {
       </View>
       <View style={styles.detail}>
         {stepButton(-1)}
-        <Text accessibilityLiveRegion="polite" style={[styles.selection, { color: theme.accent }]}>{detail}</Text>
+        <Pressable accessibilityRole="button" accessibilityHint={annual ? '查看该月统计' : '打开日期详情'}
+          style={styles.open} onPress={() => onOpen(focus.key)}>
+          <Text accessibilityLiveRegion="polite" style={[styles.selection, { color: theme.accent }]}>{detail} ›</Text>
+        </Pressable>
         {stepButton(1)}
       </View>
     </>}
@@ -129,7 +133,8 @@ const styles = StyleSheet.create({
   focus: { marginLeft: -6, marginTop: -6, width: 12, height: 12, borderRadius: 6, borderWidth: 2 },
   labels: { flexDirection: 'row', justifyContent: 'space-between' },
   detail: { flexDirection: 'row', alignItems: 'center', marginBottom: -spacing.sm },
-  selection: { flex: 1, fontSize: 12, textAlign: 'center', fontWeight: '600', fontVariant: ['tabular-nums'] },
+  open: { flex: 1, minHeight: 44, justifyContent: 'center' },
+  selection: { fontSize: 12, textAlign: 'center', fontWeight: '600', fontVariant: ['tabular-nums'] },
   step: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   arrow: { fontSize: 21 },
 });

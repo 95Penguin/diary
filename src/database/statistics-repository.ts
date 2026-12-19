@@ -67,6 +67,7 @@ export type StatisticsSnapshot = {
     locations: StatisticsRankingItem[];
     moods: StatisticsRankingItem[];
   };
+  timeSlots: number[];
   highlights: StatisticsHighlights;
   trend: StatisticsTrendItem[];
   daily?: StatisticsHeatmapDay[];
@@ -93,6 +94,7 @@ type TotalRow = Pick<StatisticsTotals, 'tags' | 'locations' | 'moods'> & {
 type RankingRow = { label: string; count: number };
 type TrendRow = { bucket: string; count: number };
 type HighlightSummaryRow = {
+  midnight: number; morning: number; afternoon: number; evening: number;
   longestAt: string | null;
   longestCharacters: number | null;
   totalCharacters: number;
@@ -194,13 +196,17 @@ async function getSnapshot(
     ),
     db.getFirstAsync<HighlightSummaryRow>(
       `WITH counts AS MATERIALIZED (
-         SELECT e.id, e.occurred_at, e.created_at, ${journalCharacters} AS characters
+         SELECT e.id, e.occurred_at, e.created_at, CAST(strftime('%H', e.occurred_at, 'localtime') AS INTEGER) AS hour, ${journalCharacters} AS characters
          FROM entries e WHERE ${where}
        ), longest AS (
          SELECT occurred_at, characters FROM counts WHERE characters > 0
          ORDER BY characters DESC, julianday(occurred_at), julianday(created_at), id LIMIT 1
        )
        SELECT COALESCE(SUM(characters), 0) AS totalCharacters,
+         count(*) FILTER (WHERE hour < 6) AS midnight,
+         count(*) FILTER (WHERE hour BETWEEN 6 AND 11) AS morning,
+         count(*) FILTER (WHERE hour BETWEEN 12 AND 17) AS afternoon,
+         count(*) FILTER (WHERE hour >= 18) AS evening,
          MAX(strftime('%H:%M', created_at, 'localtime')) AS latestWritingTime,
          (SELECT occurred_at FROM longest) AS longestAt,
          (SELECT characters FROM longest) AS longestCharacters
@@ -261,6 +267,8 @@ async function getSnapshot(
       locations: mapRanking(locationRows),
       moods: mapRanking(moodRows),
     },
+    timeSlots: [highlightSummaryRow?.midnight ?? 0, highlightSummaryRow?.morning ?? 0,
+      highlightSummaryRow?.afternoon ?? 0, highlightSummaryRow?.evening ?? 0],
     highlights: {
       totalCharacters: Number(highlightSummaryRow?.totalCharacters ?? 0),
       latestWritingTime: highlightSummaryRow?.latestWritingTime ?? null,
