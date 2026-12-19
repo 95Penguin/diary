@@ -66,7 +66,13 @@ export function backupIssue(error: unknown) {
   const space = /^backup-space-insufficient:(\d+)$/.exec(error.message);
   if (space) return '手机空间不足，这一步预计至少需要 ' + space[1] + ' MiB 可用空间。请清理空间后重试。';
   if (/ENOSPC|no space left|disk full|backup-disk-full/i.test(error.message)) return '手机空间不足，请清理空间后重试。';
+  if (/bad file descriptor|EBADF|unable to write to a file handle/i.test(error.message)) {
+    return '目录写入失败。请换一个手机本地文件夹，或用「分享 ZIP」另存。';
+  }
   switch (error.message) {
+    case 'directory-backup-target-exists': return '目录备份失败，目标文件已存在。已保留原文件，请重新选择文件夹。';
+    case 'directory-backup-read-failed': return '临时 ZIP 读取失败，请重新备份。';
+    case 'directory-backup-verification-failed': return '目录备份校验失败，写入内容与原 ZIP 不一致。请换一个手机本地文件夹。';
     case 'backup-manifest-too-large': return '备份清单超过 128 MiB，已停止操作。请保留原始数据和备份文件。';
     case 'invalid-backup': return '备份文件格式不正确或内容不完整，请检查原文件。';
     case 'backup-password-invalid': return '请使用 12 至 128 个字符的密码。';

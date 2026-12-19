@@ -13,7 +13,7 @@ import {
   type EntryFilterOptions,
   type EntryListFilters,
 } from '@/database/journal-repository';
-import { timeOptions, mediaOptions } from '@/utils/entry-filter-labels';
+import { timeOptions, slotOptions, mediaOptions } from '@/utils/entry-filter-labels';
 import { JOURNAL_MOODS, JOURNAL_WEATHERS } from '@/domain/journal-metadata';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
@@ -25,13 +25,14 @@ type RangeEndpoint = 'start' | 'end';
 const EMPTY_FILTER_OPTIONS: EntryFilterOptions = { locations: [], tags: [], moods: [], weather: [] };
 const FILTER_KINDS: { kind: ActiveFilterKind; title: string }[] = [
   { kind: 'time', title: '时间' },
+  { kind: 'slot', title: '时段' },
   { kind: 'media', title: '内容' },
   { kind: 'location', title: '地点' },
   { kind: 'tag', title: '标签' },
   { kind: 'mood', title: '心情' },
   { kind: 'weather', title: '天气' },
 ];
-const FILTER_LABELS: Record<ActiveFilterKind, string> = { media: '内容', time: '时间', location: '地点', tag: '标签', mood: '心情', weather: '天气' };
+const FILTER_LABELS: Record<ActiveFilterKind, string> = { slot: '时段', media: '内容', time: '时间', location: '地点', tag: '标签', mood: '心情', weather: '天气' };
 
 type TimelineFilterSheetProps = {
   filters: EntryListFilters;
@@ -80,6 +81,7 @@ export function TimelineFilterSheet({ filters, query, linkTo, onClose, onApply }
   const availableWeather = useMemo(() => [...new Set<string>([...JOURNAL_WEATHERS, ...filterOptions.weather])], [filterOptions.weather]);
   const valueOptions = filterKind === 'time'
     ? timeOptions
+    : filterKind === 'slot' ? slotOptions
     : filterKind === 'media' ? mediaOptions
     : filterKind === 'location' ? filterOptions.locations.map((value) => ({ value, label: `⌖ ${value}` }))
       : filterKind === 'tag' ? filterOptions.tags.map((value) => ({ value, label: `#${value}` }))
@@ -227,10 +229,10 @@ function daysInMonth(year: number, month: number) {
 const styles = StyleSheet.create({
   header: { height: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth }, title: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, close: { fontSize: 25, lineHeight: 30, fontWeight: '300' },
   body: { minHeight: 0, flex: 1, flexDirection: 'row' }, kinds: { width: 96, flexGrow: 0, paddingTop: spacing.xs }, kind: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.lg }, kindTitle: { flexShrink: 1, fontSize: 11, fontWeight: '600' }, selectedDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.primary }, pressed: { opacity: 0.62 },
-  values: { minWidth: 0, flex: 1, paddingTop: spacing.sm }, searchBox: { height: 38, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginHorizontal: spacing.sm, marginVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: radii.sm }, searchInput: { flex: 1, height: 38, paddingVertical: 0, fontSize: 12 }, valueScroll: { flex: 1 }, valueList: { paddingHorizontal: spacing.sm, paddingBottom: spacing.sm }, value: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, paddingHorizontal: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }, valueText: { flex: 1, fontSize: 11, lineHeight: 16 }, customRangeText: { fontSize: 11, lineHeight: 16 }, valueTextActive: { color: colors.primary, fontWeight: '700' }, valueCheck: { color: colors.primary, fontSize: 13, fontWeight: '700' }, empty: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xl, fontSize: 10, lineHeight: 16, textAlign: 'center' },
-  customRangeLabel: { minWidth: 0, flex: 1, justifyContent: 'center', gap: 2 }, customRangeSummary: { fontSize: 9, lineHeight: 13 }, customRangeClear: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.primarySoft }, customRangeClearText: { color: colors.primary, fontSize: 18, lineHeight: 20 }, customRangeArrow: { fontSize: 20, lineHeight: 24 },
+  values: { minWidth: 0, flex: 1, paddingTop: spacing.sm }, searchBox: { height: 38, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginHorizontal: spacing.sm, marginVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: radii.sm }, searchInput: { flex: 1, height: 38, paddingVertical: 0, fontSize: 12 }, valueScroll: { flex: 1 }, valueList: { paddingHorizontal: spacing.sm, paddingBottom: spacing.sm }, value: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, paddingHorizontal: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }, valueText: { flex: 1, fontSize: 11, lineHeight: 16 }, customRangeText: { fontSize: 11, lineHeight: 16 }, valueTextActive: { color: colors.primary, fontWeight: '700' }, valueCheck: { color: colors.primary, fontSize: 13, fontWeight: '700' }, empty: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xl, fontSize: 11, lineHeight: 16, textAlign: 'center' },
+  customRangeLabel: { minWidth: 0, flex: 1, justifyContent: 'center', gap: 2 }, customRangeSummary: { fontSize: 11, lineHeight: 13 }, customRangeClear: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.primarySoft }, customRangeClearText: { color: colors.primary, fontSize: 18, lineHeight: 20 }, customRangeArrow: { fontSize: 20, lineHeight: 24 },
   actions: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingTop: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth }, reset: { width: 86, height: 42, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.pill }, resetText: { fontSize: 11, fontWeight: '700' }, apply: { flex: 1, height: 42 }, applyText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
   rangeHeader: { height: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth }, rangeTitle: { fontFamily: fonts.serif, fontSize: 16, fontWeight: '700' }, rangeHeaderAction: { minWidth: 44, color: colors.primary, fontSize: 14, fontWeight: '600' },
-  rangeEndpoints: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.xl, paddingTop: spacing.md }, rangeEndpoint: { minWidth: 0, flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent', borderRadius: radii.md }, rangeEndpointValue: { fontSize: 12, lineHeight: 16, fontWeight: '700' }, rangeSeparator: { fontSize: 10 }, rangeHint: { marginTop: spacing.xs, fontSize: 9, lineHeight: 13, textAlign: 'center' },
+  rangeEndpoints: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.xl, paddingTop: spacing.md }, rangeEndpoint: { minWidth: 0, flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent', borderRadius: radii.md }, rangeEndpointValue: { fontSize: 12, lineHeight: 16, fontWeight: '700' }, rangeSeparator: { fontSize: 11 }, rangeHint: { marginTop: spacing.xs, fontSize: 11, lineHeight: 13, textAlign: 'center' },
   timeWheel: { height: 176, overflow: 'hidden', flexDirection: 'row', marginTop: spacing.md, paddingHorizontal: spacing.lg }, timeWheelSelection: { position: 'absolute', left: spacing.lg, right: spacing.lg, top: 66, height: NUMBER_WHEEL_ITEM_HEIGHT, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth },
 });

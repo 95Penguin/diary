@@ -81,16 +81,16 @@ const defaults: AppPreferences = {
   imageSaveQuality: 'high',
 };
 export const readingThemes = {
-  cream: { label: '米白', background: '#FFFDF8', surface: '#F4F6F2', text: '#27332E', secondary: '#7F8A84', border: '#E7EBE6' },
-  white: { label: '纯白', background: '#FFFFFF', surface: '#F5F5F3', text: '#222825', secondary: '#747C78', border: '#E8EAE8' },
-  warm: { label: '淡黄', background: '#FFFCF2', surface: '#FAF4E4', text: '#39362F', secondary: '#817B6F', border: '#F0E9D9' },
-  green: { label: '浅绿', background: '#F1F7F1', surface: '#E4EEE5', text: '#26372D', secondary: '#718178', border: '#D9E7DC' },
-  cyan: { label: '青色', background: '#F2FAF9', surface: '#E3F2F0', text: '#243A38', secondary: '#6E8380', border: '#D3E7E4' },
-  blue: { label: '浅蓝', background: '#F4F9FD', surface: '#E8F2F9', text: '#293841', secondary: '#71838E', border: '#D8E8F2' },
-  pink: { label: '浅粉', background: '#FFF8FA', surface: '#FBEAF0', text: '#3E3035', secondary: '#8A747D', border: '#F0DCE4' },
-  red: { label: '浅红', background: '#FFF8F6', surface: '#F9EAE6', text: '#432F2C', secondary: '#8C746F', border: '#EFDAD4' },
-  lavender: { label: '浅紫', background: '#FAF8FD', surface: '#EFEAF7', text: '#383143', secondary: '#7C7488', border: '#E3DDEE' },
-  gray: { label: '浅灰', background: '#F3F4F2', surface: '#E8EAE7', text: '#292E2B', secondary: '#747A76', border: '#DDE0DC' },
+  cream: { label: '米白', background: '#FFFDF8', surface: '#F4F6F2', text: '#27332E', secondary: '#63726B', border: '#E7EBE6' },
+  white: { label: '纯白', background: '#FFFFFF', surface: '#F5F5F3', text: '#222825', secondary: '#646E68', border: '#E8EAE8' },
+  warm: { label: '淡黄', background: '#FFFCF2', surface: '#FAF4E4', text: '#39362F', secondary: '#706859', border: '#F0E9D9' },
+  green: { label: '浅绿', background: '#F1F7F1', surface: '#E4EEE5', text: '#26372D', secondary: '#576C61', border: '#D9E7DC' },
+  cyan: { label: '青色', background: '#F2FAF9', surface: '#E3F2F0', text: '#243A38', secondary: '#536D6A', border: '#D3E7E4' },
+  blue: { label: '浅蓝', background: '#F4F9FD', surface: '#E8F2F9', text: '#293841', secondary: '#546B78', border: '#D8E8F2' },
+  pink: { label: '浅粉', background: '#FFF8FA', surface: '#FBEAF0', text: '#3E3035', secondary: '#775F69', border: '#F0DCE4' },
+  red: { label: '浅红', background: '#FFF8F6', surface: '#F9EAE6', text: '#432F2C', secondary: '#795F59', border: '#EFDAD4' },
+  lavender: { label: '浅紫', background: '#FAF8FD', surface: '#EFEAF7', text: '#383143', secondary: '#6B607A', border: '#E3DDEE' },
+  gray: { label: '浅灰', background: '#F3F4F2', surface: '#E8EAE7', text: '#292E2B', secondary: '#606A64', border: '#DDE0DC' },
   night: { label: '夜间', background: '#151A17', surface: '#232B26', text: '#EDF2EF', secondary: '#AAB6AF', border: '#344039' },
 } as const;
 type ReadingBodyStyle = { color: string; lineHeightMultiplier: number; letterSpacing: number };

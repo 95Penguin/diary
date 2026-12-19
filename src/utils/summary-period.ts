@@ -71,6 +71,7 @@ export function reviewMonthIndex(months: readonly StatisticsTrendItem[], key: st
 
 export function summarySearchFilters(time?: string, kind?: string, value?: string) {
   if (typeof time !== 'string' || !parseEntryDateRange(time)) return {};
+  if (kind === 'slot' && typeof value === 'string' && /^[0-3]$/.test(value)) return { time, slot: value };
   if ((kind === 'tag' || kind === 'location' || kind === 'mood') && typeof value === 'string' && value.trim()) {
     return { time, [kind]: value };
   }

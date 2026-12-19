@@ -30,5 +30,5 @@ const styles = StyleSheet.create({
   strip: { flexGrow: 0, flexShrink: 0, minHeight: 44 },
   content: { paddingHorizontal: spacing.xl, alignItems: 'center', gap: spacing.xs },
   pill: { maxWidth: 240, height: 'auto', minHeight: 28, paddingVertical: 6 },
-  label: { fontSize: 10, flexShrink: 1 },
+  label: { fontSize: 12, flexShrink: 1 },
 });

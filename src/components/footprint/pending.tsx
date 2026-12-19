@@ -52,7 +52,7 @@ function PendingEntries({ entries, query, close }: Pick<Props, 'entries'> & { qu
     ListEmptyComponent={!page.error ? <Text style={[styles.note, { color: theme.secondary }]}>
       {page.items ? '没有匹配的日记' : '正在读取…'}
     </Text> : null}
-    ListFooterComponent={page.error ? <SecondaryButton onPress={() => void page.reload()}>
+    ListFooterComponent={page.error ? <SecondaryButton onPress={() => void page.retry()}>
       <ButtonLabel tone="secondary">读取失败，点击重试</ButtonLabel>
     </SecondaryButton> : null}
     renderItem={({ item }) => <Pressable accessibilityRole="button" onPress={() => {

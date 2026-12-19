@@ -1,18 +1,21 @@
-import { LoadError, PageLoading, PageState } from '@/components/empty-state';
-import { PageHeader } from '@/components/ui/page-header';
-import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, StyleSheet, Text } from 'react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSQLiteContext } from 'expo-sqlite';
 
+import { LoadError, PageLoading, PageState } from '@/components/empty-state';
 import { EntryCard } from '@/components/entry-card';
-import { showAppDialog } from '@/components/app-dialog-host';
-import { listFavoriteEntryPage } from '@/database/journal-repository';
+import { PageHeader } from '@/components/ui/page-header';
+import { PageRetry } from '@/components/ui/page-retry';
+import { listFavoriteEntryPage, listEntryPage, type EntryPageCursor } from '@/database/journal-repository';
 import type { Entry } from '@/domain/journal';
-import { colors, spacing } from '@/theme/tokens';
-import { useAppPreferences } from '@/preferences/app-preferences';
 import { useJournalDataRevision } from '@/hooks/use-journal-data-revision';
+import { usePagedList } from '@/hooks/use-paged-list';
+import { useAppPreferences } from '@/preferences/app-preferences';
+import { spacing } from '@/theme/tokens';
+
+type Cursor = { favoritedAt: string; id: string } | EntryPageCursor;
 
 function openEntry(entry: Entry) {
   router.push({ pathname: '/entry/[id]', params: { id: entry.id } });
@@ -20,64 +23,39 @@ function openEntry(entry: Entry) {
 
 export default function FavoritesScreen() {
   const db = useSQLiteContext();
-  const { readingTheme } = useAppPreferences();
-  const [entries, setEntries] = useState<Entry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const loadingMoreRef = useRef(false);
-  const requestIdRef = useRef(0);
-  const [nextCursor, setNextCursor] = useState<{ favoritedAt: string; id: string } | null>(null);
-  const [loadError, setLoadError] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
-  const loadedRevision = useRef<number | null>(null);
-  const entriesRevision = useJournalDataRevision(['entries']);
-  useFocusEffect(useCallback(() => {
-    if (loadedRevision.current === entriesRevision) return;
-    void reloadKey;
-    const currentRequest = ++requestIdRef.current;
-    loadingMoreRef.current = false;
-    setLoadingMore(false);
-    let active = true;
-    const firstLoad = loadedRevision.current === null;
-    if (firstLoad) { setLoading(true); setLoadError(false); }
-    void listFavoriteEntryPage(db, { mode: 'card' }).then((page) => {
-      if (!active || currentRequest !== requestIdRef.current) return;
-      loadedRevision.current = entriesRevision;
-      setEntries(page.entries);
-      setNextCursor(page.nextCursor);
-      setLoadError(false);
-      setLoading(false);
-    }).catch(() => {
-      if (active && currentRequest === requestIdRef.current && firstLoad) {
-        setLoadError(true);
-        setLoading(false);
-      }
-    });
-    return () => { active = false; };
-  }, [db, entriesRevision, reloadKey]));
-
-  async function loadMore() {
-    if (!nextCursor || loadingMoreRef.current) return;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
-    const currentRequest = requestIdRef.current;
-    try {
-      const page = await listFavoriteEntryPage(db, { mode: 'card', cursor: nextCursor });
-      if (currentRequest !== requestIdRef.current) return;
-      setEntries((current) => [...current, ...page.entries]);
-      setNextCursor(page.nextCursor);
-    } catch { if (currentRequest === requestIdRef.current) await showAppDialog({ title: '暂时无法继续加载', message: '已加载的收藏仍可正常查看，请稍后重试。' }); }
-    finally { if (currentRequest === requestIdRef.current) { loadingMoreRef.current = false; setLoadingMore(false); } }
-  }
-
-  if (loadError) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]} edges={['top', 'bottom']}><PageHeader title="我的收藏" /><LoadError title="收藏暂时没有加载出来" onRetry={() => setReloadKey((value) => value + 1)} /></SafeAreaView>;
-
-  return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]} edges={['top', 'bottom']}>
-    <PageHeader title="我的收藏" />
-    {loading ? <PageLoading /> : entries.length ? <FlatList data={entries} keyExtractor={(entry) => entry.id} renderItem={({ item }) => <EntryCard entry={item} showDate onPress={openEntry} />} ListHeaderComponent={<Text style={[styles.count, { color: readingTheme.secondary }]}>{nextCursor ? `已加载 ${entries.length} 条收藏` : `${entries.length} 条珍藏的时刻`}</Text>} ListFooterComponent={loadingMore ? <ActivityIndicator color={readingTheme.accent} style={styles.moreLoader} /> : null} onEndReached={() => void loadMore()} onEndReachedThreshold={0.35} contentContainerStyle={styles.list} showsVerticalScrollIndicator={false} initialNumToRender={10} maxToRenderPerBatch={8} windowSize={7} /> : <PageState title="还没有收藏" description="在记录详情中点亮书签，重要的时刻会留在这里。" />}
+  const { readingTheme: theme } = useAppPreferences();
+  const [byDate, setByDate] = useState(false);
+  const revision = useJournalDataRevision(['entries', 'media']);
+  const read = useCallback(async (cursor: Cursor | null): Promise<{ items: Entry[]; next: Cursor | null }> => {
+    const page = byDate
+      ? await listEntryPage(db, { filters: { favorite: 'yes' }, cursor: cursor && 'occurredAt' in cursor ? cursor : null })
+      : await listFavoriteEntryPage(db, { mode: 'card', cursor: cursor && 'favoritedAt' in cursor ? cursor : null });
+    return { items: page.entries, next: page.nextCursor };
+  }, [db, byDate]);
+  const page = usePagedList(read, 0, revision);
+  return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }} edges={['top', 'bottom']}>
+    <PageHeader title="我的收藏" action={{ label: '搜索', accessibilityLabel: '搜索收藏',
+      onPress: () => router.push({ pathname: '/search', params: { favorite: 'yes' } }) }} />
+    {page.error && !page.items?.length ? <LoadError title="收藏暂时没有加载出来" onRetry={page.reload} />
+      : !page.items ? <PageLoading /> : page.items.length ? <>
+        <View style={styles.header}>
+          <Text style={{ color: theme.secondary, fontSize: 12 }}>{page.hasMore ? '已加载 ' : '共 '}{page.items.length} 条收藏</Text>
+          <Pressable accessibilityRole="button" accessibilityHint="切换排序" onPress={() => setByDate(!byDate)} style={styles.sort}>
+            <Text style={{ color: theme.accent, fontSize: 12 }}>{byDate ? '按记录时间' : '按收藏时间'} ↓</Text>
+          </Pressable>
+        </View>
+        {page.refreshFailed && <PageRetry retry={page.retry} refresh />}
+        <FlatList data={page.items} keyExtractor={entry => entry.id}
+          renderItem={({ item }) => <EntryCard entry={item} showDate onPress={openEntry} />}
+          ListFooterComponent={page.error && !page.refreshFailed ? <PageRetry retry={page.retry} /> : null}
+          onEndReached={page.more} onEndReachedThreshold={0.35} contentContainerStyle={styles.list}
+          showsVerticalScrollIndicator={false} initialNumToRender={10} maxToRenderPerBatch={8} windowSize={7} />
+      </> : <PageState title="还没有收藏" description="在记录详情中点亮书签，重要的时刻会留在这里。" />}
   </SafeAreaView>;
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.background }, moreLoader: { marginVertical: spacing.lg }, list: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl }, count: { paddingVertical: spacing.md, color: colors.textSecondary, fontSize: 10 },
+  header: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl },
+  sort: { minHeight: 44, justifyContent: 'center' },
+  list: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl },
 });

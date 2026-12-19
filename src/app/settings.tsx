@@ -1,8 +1,8 @@
 import { SectionTitle, settingsLayout, SettingChoice, SettingRow } from '@/components/ui/settings';
 import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Image } from 'expo-image';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ProfileHeader } from '@/components/profile-header';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { showAppDialog } from '@/components/app-dialog-host';
@@ -64,12 +64,7 @@ export default function SettingsScreen() {
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
     <PageHeader title="我的" />
     <ScrollView contentContainerStyle={settingsLayout.content} showsVerticalScrollIndicator={false}>
-      <View style={styles.profile}><Pressable accessibilityLabel="修改头像" onPress={() => editProfile('avatar')}>{preferences.avatarUri ? <Image source={preferences.avatarUri} contentFit="cover" style={[styles.avatar, styles.avatarImage]} /> : <View style={styles.avatar}><Text style={styles.avatarText}>{preferences.nickname.slice(0, 1)}</Text></View>}</Pressable>
-        <View style={styles.profileInfo}>
-          <Pressable accessibilityLabel="编辑昵称" style={styles.profileField} onPress={() => editProfile('nickname')}><Text numberOfLines={1} style={[styles.brand, { color: readingTheme.text }]}>{preferences.nickname}</Text></Pressable>
-          <Pressable accessibilityLabel="编辑个性签名" style={styles.profileField} onPress={() => editProfile('signature')}><Text numberOfLines={1} style={[styles.slogan, { color: readingTheme.secondary }]}>{preferences.signature || '把日子慢慢收好。'}</Text></Pressable>
-        </View>
-      </View>
+      <View style={styles.profile}><ProfileHeader onEdit={editProfile} /></View>
 
       <SectionTitle>使用概览</SectionTitle>
       <View style={[styles.statsCard, { backgroundColor: readingTheme.surface }]}>
@@ -126,13 +121,7 @@ function backupStatusLabel(manualAt: string | null, source: string | null, healt
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
-  profile: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
-  profileInfo: { flex: 1, minWidth: 0, gap: 4 },
-  profileField: { minHeight: 24, justifyContent: 'center' },
-  avatar: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 24, backgroundColor: colors.primary },
-  avatarImage: { backgroundColor: 'transparent' },
-  avatarText: { color: '#FFFFFF', fontFamily: fonts.serif, fontSize: 18, fontWeight: '600' },
-  brand: { color: colors.text, fontFamily: fonts.serif, fontSize: 16, lineHeight: 21, fontWeight: '600' }, slogan: { color: colors.textSecondary, fontSize: 12, lineHeight: 16 },
+  profile: { paddingHorizontal: spacing.md },
   statsCard: { minHeight: 64, flexDirection: 'row', alignItems: 'center', borderRadius: radii.md, backgroundColor: colors.surfaceMuted },
   stat: { flex: 1, alignItems: 'center', justifyContent: 'center' }, statValue: { color: colors.text, fontFamily: fonts.serif, fontSize: 16, lineHeight: 21, fontWeight: '600', includeFontPadding: false }, statLabel: { marginTop: 1, color: colors.textSecondary, fontSize: 11 },
   statDivider: { width: StyleSheet.hairlineWidth, height: 24, backgroundColor: colors.border }, badge: { minWidth: 24, height: 24, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6, borderRadius: 12, backgroundColor: colors.primarySoft }, badgeText: { color: colors.primary, fontSize: 11, fontWeight: '700' },

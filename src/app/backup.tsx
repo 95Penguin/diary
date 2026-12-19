@@ -1,7 +1,7 @@
 import { SectionTitle, settingsLayout, SettingChoice, SettingRow } from '@/components/ui/settings';
 import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -72,6 +72,7 @@ export default function BackupScreen() {
   const zipPassword = useRef<string | undefined>(undefined);
   const busy = exporting || importing || checking || Boolean(passwordPrompt);
   const opening = useRef(false);
+  const savingDirectory = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -224,10 +225,10 @@ export default function BackupScreen() {
     setPasswordPrompt('setup');
   }
 
-  async function createVerifiedArchive() {
-    return withBackupOperation(() => verifiedBackup(db,
+  function createVerifiedArchive() {
+    return verifiedBackup(db,
       backupProgress(setOperationProgress, '正在读取媒体', '正在整理数据', 0.08, 0.82),
-    ));
+    );
   }
 
   async function finishSuccessfulBackup(missingMedia: number) {
@@ -244,7 +245,7 @@ export default function BackupScreen() {
     setOperationProgress({ label: '正在准备记录', value: 0.03 });
     let archive: GeneratedArchive | null = null;
     try {
-      archive = await createVerifiedArchive();
+      archive = await withBackupOperation(createVerifiedArchive);
       const localDate = new Date().toLocaleDateString('sv-SE');
       setOperationProgress({ label: '正在生成 ZIP 文件', value: 0.88 });
       await exportBackupUri(archive.uri, `拾时备份-${localDate}.zip`);
@@ -308,7 +309,8 @@ export default function BackupScreen() {
       const exportedAt = await getLastExportAt(db);
       const enabled = await setBackupReminder(days, exportedAt);
       if (!enabled) {
-        await showAppDialog({ title: '没有通知权限', message: '请在手机设置中允许拾时发送通知，才能定期提醒备份。' });
+        const answer = await showAppDialog({ title: '没有通知权限', message: '请在手机设置中允许拾时发送通知，才能定期提醒备份。', actions: [{ label: '取消', value: 'cancel' }, { label: '前往设置', value: 'settings', tone: 'primary' }] });
+        if (answer === 'settings') await Linking.openSettings();
         return;
       }
       await updatePreferences({ backupReminderDays: days });
@@ -319,37 +321,70 @@ export default function BackupScreen() {
     }
   }
 
-  async function saveToSelectedDirectory() {
-    if (exporting || importing) return;
+  async function saveToSelectedDirectory(fixed = false) {
+    if (busy || savingDirectory.current) return;
+    savingDirectory.current = true;
     setExporting(true);
     setMessage('');
-    setOperationProgress({ label: '正在准备记录', value: 0.03 });
-    let archive: GeneratedArchive | null = null;
+    const job: { stage: 'choose' | 'prepare' | 'write' | 'verify' | 'status' } = { stage: 'choose' };
     try {
-      const directory = preferences.backupDirectoryUri || await selectBackupDirectory();
-      if (!directory) return;
-      setMessage('');
-      archive = await createVerifiedArchive();
-      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
-      setOperationProgress({ label: '正在写入备份目录', value: 0.88 });
-      const saved = await saveBackupFileToDirectory(
-        directory,
-        archive.uri,
-        `拾时备份-${stamp}`,
-        archive.missingMedia ? Infinity : AUTOMATIC_BACKUP_RETENTION,
-      );
-      await finishSuccessfulBackup(archive.missingMedia);
-      setOperationProgress({ label: '目录备份已完成', value: 1 });
-      setMessage(archive.missingMedia
-        ? `已写入目录（${formatBytes(saved.size)}），但有 ${archive.missingMedia} 个本地媒体缺失`
-        : `${archive.encrypted ? '加密 ZIP ' : 'ZIP '}已写入目录并核对文件大小（${formatBytes(saved.size)}）`);
+      // Choosing a one-off destination must not redirect daily backups.
+      let directory = preferences.backupDirectoryUri;
+      if (!fixed) {
+        const selection = await chooseBackupDirectory(directory);
+        if (!selection.granted || !selection.directoryUri) return;
+        directory = selection.directoryUri;
+      }
+      if (!directory || !mounted.current) return;
+      const destination = directory;
+      job.stage = 'prepare';
+      setOperationProgress({ label: '正在准备记录', value: 0.03 });
+      await withBackupOperation(async () => {
+        const archive = await createVerifiedArchive();
+        try {
+          const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+          job.stage = 'write';
+          setOperationProgress({ label: '正在写入备份目录', value: 0.83 });
+          const saved = await saveBackupFileToDirectory(
+            destination, archive.uri, (fixed ? '拾时备份-' : '拾时手动备份-') + stamp,
+            fixed && !archive.missingMedia ? AUTOMATIC_BACKUP_RETENTION : Infinity,
+            (written, total) => {
+              if (written === total) job.stage = 'verify';
+              setOperationProgress({
+                label: written === total ? '正在校验已写入的 ZIP' : '正在写入 ' + formatBytes(written) + ' / ' + formatBytes(total),
+                value: 0.83 + 0.13 * written / total,
+              });
+            },
+          );
+          job.stage = 'status';
+          await finishSuccessfulBackup(archive.missingMedia);
+          setMessage(archive.missingMedia
+            ? '已写入目录（' + formatBytes(saved.size) + '），但有 ' + archive.missingMedia + ' 个本地媒体缺失'
+            : (archive.encrypted ? '加密 ZIP' : 'ZIP') + ' 已保存并校验（' + formatBytes(saved.size) + '）');
+        } finally {
+          deleteGeneratedArchive(archive);
+        }
+      });
     } catch (error) {
-      void recordAppError('backup.save-directory', error);
-      const now = new Date().toISOString();
-      await updatePreferences({ lastBackupCheckAt: now, lastBackupSource: '目录备份', lastBackupHealth: 'failed' }).catch(() => undefined);
-      setMessage(backupIssue(error) ?? '目录备份失败。请重新选择目录，或检查网盘是否仍可用。');
+      const { stage } = job;
+      void recordAppError('backup.directory.' + stage, error);
+      if (stage === 'choose') {
+        setMessage('无法选择目录，请在手机存储中新建文件夹后再试。');
+        return;
+      }
+      if (stage === 'status') {
+        setMessage('ZIP 已写入并校验，更新备份状态失败。请在所选目录确认文件。');
+        return;
+      }
+      const fallback = {
+        prepare: 'ZIP 生成失败，请检查可用空间后重试。',
+        write: '目录写入失败。请选择手机本地文件夹，或用「分享 ZIP」另存。',
+        verify: '目录备份校验失败，无法确认写入完整。请换一个手机本地文件夹。',
+      };
+      setMessage(backupIssue(error) ?? fallback[stage]);
+      await updatePreferences({ lastBackupCheckAt: new Date().toISOString(), lastBackupSource: '目录备份', lastBackupHealth: 'failed' }).catch(() => undefined);
     } finally {
-      deleteGeneratedArchive(archive);
+      savingDirectory.current = false;
       setExporting(false);
       setOperationProgress(null);
     }
@@ -507,16 +542,25 @@ export default function BackupScreen() {
       {optionWarning ? <Text accessibilityLiveRegion="polite" style={[styles.explanationText, { color: readingTheme.danger }]}>{optionWarning}</Text> : null}
       <SectionTitle>手动备份</SectionTitle>
       <View style={settingsLayout.group}>
-        {Platform.OS === 'android' && <Pressable disabled={busy} onPress={() => void saveToSelectedDirectory()} style={({ pressed }) => [styles.exportButton, (pressed || exporting) && styles.pressed]}>
-          <Text style={styles.exportText}>{preferences.backupDirectoryUri ? '备份到固定目录' : '选择目录并备份'}</Text>
+        {Platform.OS === 'android' && <Pressable disabled={busy} accessibilityRole="button" onPress={() => void saveToSelectedDirectory()} style={({ pressed }) => [styles.exportButton, (pressed || exporting) && styles.pressed]}>
+          <Text style={styles.exportText}>选择文件夹并备份</Text>
         </Pressable>}
-        <Pressable disabled={busy} onPress={() => void exportZip()} style={({ pressed }) => [styles.checkButton, { borderColor: readingTheme.border }, pressed && styles.pressed]}>
-          <Text style={[styles.checkText, { color: readingTheme.accent }]}>{Platform.OS === 'web' ? '下载 ZIP' : '分享 ZIP'}</Text>
-        </Pressable>
+        <View style={styles.manualActions}>
+          {Platform.OS === 'android' && !!preferences.backupDirectoryUri &&
+            <Pressable disabled={busy} accessibilityRole="button" onPress={() => void saveToSelectedDirectory(true)}
+              style={({ pressed }) => [styles.checkButton, styles.manualAction, { borderColor: readingTheme.border }, pressed && styles.pressed]}>
+              <Text style={[styles.checkText, { color: readingTheme.accent }]}>备份到固定目录</Text>
+            </Pressable>}
+          <Pressable disabled={busy} accessibilityRole="button" onPress={() => void exportZip()}
+            style={({ pressed }) => [styles.checkButton, styles.manualAction, { borderColor: readingTheme.border }, pressed && styles.pressed]}>
+            <Text style={[styles.checkText, { color: readingTheme.accent }]}>{Platform.OS === 'web' ? '下载 ZIP' : '分享 ZIP'}</Text>
+          </Pressable>
+        </View>
       </View>
+      {Platform.OS !== 'web' && <Text style={[styles.reminderStatus, { color: readingTheme.secondary }]}>分享 ZIP 后请确认已保存到其他位置。分享操作不会顺延备份提醒。</Text>}
       <SectionTitle>自动备份</SectionTitle>
       <View style={settingsLayout.group}>
-        {Platform.OS === 'android' && <SettingRow title="每日自动备份" checked={preferences.automaticBackupEnabled}
+        {Platform.OS === 'android' && <SettingRow title="每日自动备份" disabled={busy} checked={preferences.automaticBackupEnabled}
           description={preferences.lastAutomaticBackupAt ? '最近自动备份 · ' + formatShortDateTime(preferences.lastAutomaticBackupAt) : '打开应用时检查，并自动保留最近 5 份'}
           onPress={() => void toggleAutomaticBackup()} />}
         <SettingChoice title="备份提醒" value={preferences.backupReminderDays}
@@ -525,7 +569,7 @@ export default function BackupScreen() {
           {reminderStatus.permitted && reminderStatus.nextAt ? '下次提醒 · ' + formatShortDateTime(reminderStatus.nextAt) : '通知未获允许，请在系统设置中开启拾时通知'}
         </Text> : null}
         <SettingRow title="WebDAV 云备份" route="/webdav-backup" description={preferences.lastWebDavBackupAt
-          ? '最近成功 · ' + formatShortDateTime(preferences.lastWebDavBackupAt)
+          ? '最近上传 · ' + formatShortDateTime(preferences.lastWebDavBackupAt)
           : preferences.webDavServerUrl ? '账号已设置，可以手动上传完整备份' : '连接坚果云、群晖或其他 WebDAV 云盘'} />
       </View>
 
@@ -536,7 +580,7 @@ export default function BackupScreen() {
       {advancedVisible ? <View style={styles.advancedArea}>
         <View style={[styles.explanation, { backgroundColor: readingTheme.surface }]}>
           <Text style={[styles.explanationTitle, { color: readingTheme.text }]}>完整备份说明</Text>
-          <Text style={[styles.explanationText, { color: readingTheme.secondary }]}>ZIP 包含日记、手动关联、后续、睡眠、时间胶囊、个人资料、设置和本地媒体。草稿箱可选。未发送的后续和旧日记的临时编辑仅留在本机。密码保护不适用于本机数据库、睡眠 JSON 和可阅读导出。</Text>
+          <Text style={[styles.explanationText, { color: readingTheme.secondary }]}>ZIP 包含日记、手动关联、后续、睡眠、时间胶囊、个人资料、设置和本地媒体。草稿箱可选。未发送的后续（含附件）和旧日记的临时编辑仅留在本机。密码保护不适用于本机数据库、睡眠 JSON 和可阅读导出。</Text>
         </View>
         <SettingRow title="可阅读导出" description="生成 Markdown / HTML，用于阅读或打印" route="/readable-export" />
         {Platform.OS === 'android' && <View style={[styles.directoryCard, { borderColor: readingTheme.border }]}>
@@ -546,7 +590,7 @@ export default function BackupScreen() {
               {preferences.backupDirectoryUri ? `已连接：${preferences.backupDirectoryLabel ?? '系统目录'} · 保留最近 5 份` : '选择手机文件夹或系统文件管理器中的网盘目录'}
             </Text>
           </View>
-          <Pressable onPress={() => void selectBackupDirectory()} style={({ pressed }) => [styles.directorySelect, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}>
+          <Pressable disabled={busy} onPress={() => void selectBackupDirectory()} style={({ pressed }) => [styles.directorySelect, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}>
             <Text style={[styles.directorySelectText, { color: readingTheme.accent }]}>{preferences.backupDirectoryUri ? '更换' : '选择'}</Text>
           </Pressable>
         </View>}
@@ -620,6 +664,8 @@ const styles = StyleSheet.create({
   reminderStatus: { marginTop: spacing.xs, marginHorizontal: spacing.xs, fontSize: 11 },
   exportButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: colors.primary }, pressed: { opacity: 0.62 }, exportText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   importButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.primarySoft }, importText: { color: colors.primary, fontSize: 12, fontWeight: '700' },
+  manualActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  manualAction: { flexGrow: 1, flexBasis: 132, paddingHorizontal: spacing.sm },
   checkButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.pill },
   checkText: { fontSize: 11, fontWeight: '600' },
   progressArea: { marginTop: spacing.md }, progressTrack: { height: 5, overflow: 'hidden', borderRadius: radii.pill, backgroundColor: colors.surfaceMuted }, progressFill: { height: '100%', borderRadius: radii.pill, backgroundColor: colors.primary }, progressLabel: { marginTop: spacing.xs, color: colors.textSecondary, fontSize: 11, textAlign: 'center' },

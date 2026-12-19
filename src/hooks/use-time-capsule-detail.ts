@@ -1,3 +1,4 @@
+import { Linking } from 'react-native';
 import { useCallback, useRef, useState } from 'react';
 import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -84,7 +85,9 @@ export function useTimeCapsuleDetail(id: string) {
     try {
       const success = await toggleTimeCapsuleNotification(db, capsule, !capsule.notificationEnabled);
       if (!success && Date.parse(capsule.openAt) > Date.now()) {
-        await showAppDialog({ title: '到期提醒未开启', message: '请在系统设置中允许拾时发送时间胶囊通知。胶囊仍会正常到期。' });
+        const answer = await showAppDialog({ title: '到期提醒未开启', message: '请允许拾时发送通知，返回后重新开启提醒。胶囊仍会正常到期。',
+          actions: [{ label: '取消', value: 'cancel' }, { label: '前往设置', value: 'settings', tone: 'primary' }] });
+        if (answer === 'settings') await Linking.openSettings();
       }
     } catch {
       if (Date.parse(capsule.openAt) > Date.now()) {

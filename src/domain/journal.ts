@@ -111,5 +111,8 @@ export type SearchMatchSource = 'content' | 'followUp' | 'tag' | 'location';
 export type SearchResult = { entry: Entry; sources: SearchMatchSource[]; matchingLocation?: string; matchingFollowUp?: string; matchingFollowUpId?: string; matchingTag?: string };
 export type SearchResultSummary = { mediaCount: number; favorite: boolean; entry: Pick<Entry, 'id' | 'content' | 'occurredAt'>; sources: SearchMatchSource[]; matchingLocation?: string; matchingFollowUp?: string; matchingFollowUpId?: string; matchingTag?: string };
 export type DraftImage = { uri: string; width: number; height: number; mediaType?: JournalMediaType; pairedVideoUri?: string | null; duration?: number | null; thumbnailUri?: string | null };
+export type PendingMedia = Required<DraftImage> & {
+  metadata: { capturedAt: string | null; mimeType: string | null; originalFilename: string | null };
+};
 export type Draft = { id: string; content: string; occurredAt: string; createdAt: string; updatedAt: string; tags: string[]; mood: string | null; weather: string | null; images: DraftImage[]; locationName: string | null; latitude: number | null; longitude: number | null };
 export type EntryInput = { content: string; occurredAt: string; mood?: string | null; weather?: string | null; locationName?: string | null; latitude?: number | null; longitude?: number | null };

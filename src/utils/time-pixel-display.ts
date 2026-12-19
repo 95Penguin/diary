@@ -9,6 +9,7 @@ export type PixelGroup = {
   elapsedDays: number;
   totalDays: number;
   hasNote: boolean;
+  showNote?: boolean;
 };
 
 function utcTime(value: string) { return Date.parse(`${value}T00:00:00Z`); }
@@ -171,9 +172,14 @@ export function buildPixelGroups(snapshot: TimePixelSnapshot, settings: TimePixe
     ? effectiveRanges(snapshot.ranges.filter((range) => range.kind === settings.colorMode), start, elapsedEnd)
     : [];
   const notes = start <= elapsedEnd ? noteIntervals(snapshot.ranges, start, elapsedEnd) : [];
-  return settings.unit === 'day'
-    ? buildDayGroups(start, end, today, assignments, notes)
-    : buildAggregateGroups(start, end, today, settings.unit, assignments, notes);
+  if (settings.unit !== 'day') return buildAggregateGroups(start, end, today, settings.unit, assignments, notes);
+  const result = buildDayGroups(start, end, today, assignments, notes);
+  // Preserve every note for detail and screen readers, but repeat its marker only at month boundaries.
+  const starts = new Set(snapshot.ranges.filter(item => item.note?.trim()).map(item => item.startDate));
+  for (const day of result.groups) {
+    day.showNote = day.hasNote && (day.key === start || day.key.endsWith('-01') || starts.has(day.key));
+  }
+  return result;
 }
 
 export function labelForPixelGroup(group: Pick<PixelGroup, 'key' | 'startDate'>, unit: TimePixelUnit) {
@@ -213,6 +219,15 @@ export function pixelDistribution(categories: TimePixelSnapshot['categories'], t
 
 export function pixelGridRows(groups: PixelGroup[], unit: TimePixelUnit, columns: number, calendar: boolean) {
   if (unit !== 'day') return buildPixelSections(groups, unit, columns);
+  if (calendar && groups.length && groups.length <= 7 && columns === 7) {
+    const start = groups[0].key;
+    const end = groups[groups.length - 1].key;
+    const short = (d: string) => Number(d.slice(5, 7)) + '月' + Number(d.slice(8)) + '日';
+    const years = start.slice(0, 4) !== end.slice(0, 4);
+    const title = start.slice(0, 4) + '年' + short(start) +
+      (start === end ? '' : ' – ' + (years ? end.slice(0, 4) + '年' : '') + short(end));
+    return [{ key: start, title, year: null, data: [groups] }];
+  }
   const sections = buildPixelSections(groups, unit, columns);
   return sections.map(section => {
     const rows: PixelGroup[][] = [];

@@ -48,7 +48,7 @@ export function SleepOverview({ report, annual, onNight, onMonth }: {
     <View style={[styles.card, { backgroundColor: theme.surface }]}>
       {[current.earliest, current.latest].map((point, i) => point &&
         <Detail key={i} label={i ? '最晚入睡' : '最早入睡'}
-          value={`${nightName(point.key)}  ${sleepClock(point.value)}`} onPress={() => onNight(point.key)} />)}
+          value={`${nightName(point.key)}  ${point.value >= 720 ? '次日 ' : ''}${sleepClock(point.value)}`} onPress={() => onNight(point.key)} />)}
       <Detail label="入睡中位数" value={sleepClock(current.median)} />
       <Detail label="作息波动" value={current.deviation == null ? '—' : `${Math.round(current.deviation)} 分钟`} />
       <Detail label="周一至周五平均" value={sleepClock(current.weekdayAverage)} />
@@ -93,5 +93,5 @@ const styles = StyleSheet.create({
   bar: { height: 7, borderRadius: radii.pill },
   amount: { fontSize: 11, textAlign: 'right', minWidth: 38, fontVariant: ['tabular-nums'] },
   rule: { height: StyleSheet.hairlineWidth, marginVertical: spacing.xs },
-  note: { fontSize: 10, marginTop: spacing.sm },
+  note: { fontSize: 11, marginTop: spacing.sm },
 });

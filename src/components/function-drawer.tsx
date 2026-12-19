@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
 import { Animated, BackHandler, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { Image } from 'expo-image';
+import { ProfileHeader } from '@/components/profile-header';
 import { SymbolView } from 'expo-symbols';
 import { useFocusEffect, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { useProfileEditor } from '@/components/profile-editor';
-import { colors, fonts, radii, spacing } from '@/theme/tokens';
+import { colors, radii, spacing } from '@/theme/tokens';
 
 type DrawerItem = {
   label: string;
@@ -97,15 +97,7 @@ export function FunctionDrawer({ visible, draftCount, onClose, onNavigate }: { v
       <Pressable accessibilityLabel="关闭功能侧栏" accessibilityRole="button" onPress={() => close()} style={StyleSheet.absoluteFill} />
       <Animated.View accessibilityViewIsModal style={[styles.drawer, { width: drawerWidth, backgroundColor: readingTheme.background, paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, spacing.sm), transform: [{ translateX }] }]}>
         <View style={[styles.profile, { borderBottomColor: readingTheme.border }]}>
-          <Pressable accessibilityRole="button" accessibilityLabel="修改头像" onPress={() => editProfile('avatar')}>
-            {preferences.avatarUri
-              ? <Image source={preferences.avatarUri} contentFit="cover" style={styles.avatar} />
-              : <View style={styles.avatar}><Text style={styles.avatarText}>{preferences.nickname.slice(0, 1)}</Text></View>}
-          </Pressable>
-          <View style={styles.profileCopy}>
-            <Pressable accessibilityRole="button" accessibilityLabel="编辑昵称" onPress={() => editProfile('nickname')} style={({ pressed }) => [styles.profileField, pressed && { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} style={[styles.nickname, { color: readingTheme.text }]}>{preferences.nickname}</Text></Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="编辑个性签名" onPress={() => editProfile('signature')} style={({ pressed }) => [styles.profileField, styles.signatureField, pressed && { backgroundColor: readingTheme.surface }]}><Text numberOfLines={2} style={[styles.signature, { color: readingTheme.secondary }]}>{preferences.signature || '把日子慢慢收好。'}</Text></Pressable>
-          </View>
+          <ProfileHeader onEdit={editProfile} />
         </View>
 
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
@@ -144,14 +136,7 @@ const styles = StyleSheet.create({
   overlay: { ...StyleSheet.absoluteFill, zIndex: 50, elevation: 50 },
   backdrop: { ...StyleSheet.absoluteFill, backgroundColor: colors.overlay },
   drawer: { height: '100%', maxWidth: 340, shadowColor: '#000000', shadowOpacity: 0.12, shadowRadius: 16, shadowOffset: { width: 5, height: 0 }, elevation: 12 },
-  profile: { minHeight: 80, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.xl, paddingVertical: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth },
-  avatar: { width: 48, height: 48, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
-  avatarText: { color: '#FFFFFF', fontFamily: fonts.serif, fontSize: 18, fontWeight: '600' },
-  profileCopy: { flex: 1, minWidth: 0 },
-  profileField: { minHeight: 32, justifyContent: 'center', paddingHorizontal: spacing.xs, borderRadius: radii.md },
-  signatureField: { minHeight: 40 },
-  nickname: { fontFamily: fonts.serif, fontSize: 16, lineHeight: 22, fontWeight: '600', includeFontPadding: false },
-  signature: { fontSize: 11, lineHeight: 15, includeFontPadding: false },
+  profile: { minHeight: 80, justifyContent: 'center', paddingHorizontal: spacing.xl, borderBottomWidth: StyleSheet.hairlineWidth },
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: spacing.md, paddingTop: spacing.sm, paddingBottom: spacing.md },
   group: { marginBottom: spacing.sm },

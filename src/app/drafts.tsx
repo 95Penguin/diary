@@ -1,3 +1,4 @@
+import { PageRetry } from '@/components/ui/page-retry';
 import { LoadError, PageLoading, PageState } from '@/components/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useState } from 'react';
@@ -26,7 +27,7 @@ export default function DraftsScreen() {
     if (!cursor) setCount(await getDraftCount(db));
     return page;
   }, [db]);
-  const { items: drafts, error: loadError, reload: load, more } = usePagedList(read);
+  const { items: drafts, retry, refreshFailed, error: loadError, reload: load, more } = usePagedList(read);
 
   async function remove() {
     if (!pendingDelete) return;
@@ -42,7 +43,7 @@ export default function DraftsScreen() {
 
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]} edges={['top', 'bottom']}>
     <PageHeader title="草稿箱" action={{ label: '＋ 新建', accessibilityLabel: '新建草稿', onPress: () => router.push('/compose') }} />
-    {loadError ? <LoadError title="草稿暂时没有加载出来" onRetry={() => void load()} /> : !drafts ? <PageLoading /> : drafts.length ? <FlatList data={drafts} keyExtractor={(draft) => draft.id} onEndReached={more} windowSize={7} contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}
+    {loadError && !drafts?.length ? <LoadError title="草稿暂时没有加载出来" onRetry={() => void load()} /> : !drafts ? <PageLoading /> : drafts.length ? <FlatList data={drafts} keyExtractor={(draft) => draft.id} onEndReached={more} ListFooterComponent={loadError ? <PageRetry retry={retry} refresh={refreshFailed} /> : null} windowSize={7} contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}
       ListHeaderComponent={<Text style={[styles.count, { color: readingTheme.secondary }]}>{count} 份草稿 · 按最近编辑排序</Text>}
       renderItem={({ item: draft }) => <Pressable accessibilityRole="button" accessibilityLabel={`继续编辑草稿：${draft.content || '图片草稿'}`} key={draft.id} onPress={() => router.push({ pathname: '/compose', params: { draft: draft.id } })} style={({ pressed }) => [styles.card, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}>
         {draft.images[0] ? <MediaThumbnail media={{ uri: draft.images[0].uri, mediaType: draft.images[0].mediaType ?? 'image', pairedVideoUri: draft.images[0].pairedVideoUri ?? null, duration: draft.images[0].duration ?? null, thumbnailUri: draft.images[0].thumbnailUri ?? null }} style={styles.thumbnail} /> : null}
@@ -57,5 +58,5 @@ export default function DraftsScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
-  list: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl }, count: { paddingVertical: spacing.md, color: colors.textSecondary, fontSize: 10 }, card: { position: 'relative', flexDirection: 'row', gap: spacing.md, minHeight: 104, marginBottom: spacing.md, padding: spacing.md, borderRadius: radii.md, backgroundColor: colors.surface }, pressed: { opacity: 0.68 }, thumbnail: { width: 76, height: 76, borderRadius: radii.sm, backgroundColor: colors.surfaceMuted }, cardBody: { flex: 1, paddingRight: 36 }, content: { color: colors.text, fontFamily: fonts.serif, fontSize: 14, lineHeight: 21 }, meta: { marginTop: 'auto' }, updated: { color: colors.textFaint, fontSize: 9 }, details: { flexDirection: 'row', gap: spacing.sm, marginTop: 3 }, detail: { color: colors.textSecondary, fontSize: 9 }, delete: { position: 'absolute', top: spacing.md, right: spacing.md, padding: spacing.xs }, deleteText: { color: colors.danger, fontSize: 10 },
+  list: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl }, count: { paddingVertical: spacing.md, color: colors.textSecondary, fontSize: 11 }, card: { position: 'relative', flexDirection: 'row', gap: spacing.md, minHeight: 104, marginBottom: spacing.md, padding: spacing.md, borderRadius: radii.md, backgroundColor: colors.surface }, pressed: { opacity: 0.68 }, thumbnail: { width: 76, height: 76, borderRadius: radii.sm, backgroundColor: colors.surfaceMuted }, cardBody: { flex: 1, paddingRight: 36 }, content: { color: colors.text, fontFamily: fonts.serif, fontSize: 14, lineHeight: 21 }, meta: { marginTop: 'auto' }, updated: { color: colors.textFaint, fontSize: 11 }, details: { flexDirection: 'row', gap: spacing.sm, marginTop: 3 }, detail: { color: colors.textSecondary, fontSize: 11 }, delete: { position: 'absolute', top: spacing.md, right: spacing.md, padding: spacing.xs }, deleteText: { color: colors.danger, fontSize: 11 },
 });

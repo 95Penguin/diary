@@ -1,15 +1,12 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
-import type { TimeCapsuleImage } from './time-capsule-repository';
+import type { PendingMedia } from '@/domain/journal';
 
-export type CapsuleDraftMedia = Omit<TimeCapsuleImage, 'id' | 'capsuleId' | 'sortOrder'> & {
-  metadata: { capturedAt: string | null; mimeType: string | null; originalFilename: string | null };
-};
 export type CapsuleDraft = {
   title: string;
   content: string;
   openValue: string;
   reminderEnabled: boolean;
-  images: CapsuleDraftMedia[];
+  images: PendingMedia[];
 };
 
 // One local draft, separate from the journal's draft list and export formats.

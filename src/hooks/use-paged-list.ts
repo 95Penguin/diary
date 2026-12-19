@@ -10,7 +10,8 @@ export function usePagedList<Item, Cursor>(
   revision?: number,
 ) {
   const [page, setPage] = useState<(Page<Item, Cursor> & { read: typeof read }) | null>(null);
-  const [error, setError] = useState(false);
+  const [failure, setFailure] = useState<{ read: typeof read; cursor: Cursor | null } | null>(null);
+  const error = failure?.read === read;
   const generation = useRef(0);
   const loading = useRef(false);
   const lastCursor = useRef<Cursor | null>(null);
@@ -20,7 +21,7 @@ export function usePagedList<Item, Cursor>(
     lastCursor.current = cursor;
     const id = ++generation.current;
     loading.current = true;
-    setError(false);
+    setFailure(null);
     try {
       const previousDepth = loaded.current?.read === read ? loaded.current.depth : 0;
       const result = await read(cursor);
@@ -28,19 +29,20 @@ export function usePagedList<Item, Cursor>(
       let depth = cursor ? previousDepth + 1 : 1;
       // Rebuild a changed window before replacing it, so a deep list does not jump to page one.
       while (depth < previousDepth && result.next) {
+        if (id !== generation.current) return;
         const following = await read(result.next);
         if (id !== generation.current) return;
         result.items.push(...following.items);
         result.next = following.next;
         depth++;
       }
-      if (revision !== undefined) loaded.current = { read, revision, depth };
+      loaded.current = { read, revision: revision ?? 0, depth };
       setPage((current) => ({
         read, next: result.next,
         items: cursor && current?.read === read ? [...current.items, ...result.items] : result.items,
       }));
     } catch {
-      if (id === generation.current) setError(true);
+      if (id === generation.current) setFailure({ read, cursor });
     } finally {
       if (id === generation.current) loading.current = false;
     }
@@ -58,6 +60,14 @@ export function usePagedList<Item, Cursor>(
   const current = page?.read === read ? page : null;
   return {
     items: current?.items ?? null, error,
+    previousItems: !current && !error ? page?.items : undefined,
+    hasMore: !!current?.next,
+    refreshFailed: error && !failure.cursor,
+    retry: () => {
+      if (loading.current) return;
+      lastCursor.current = null;
+      return load(error ? failure.cursor : null);
+    },
     reload: () => load(),
     more: () => {
       if (revision !== undefined && loaded.current?.revision !== revision) return;

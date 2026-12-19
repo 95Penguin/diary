@@ -34,7 +34,7 @@ const styles = StyleSheet.create({
   info: { flex: 1, minWidth: 0, paddingLeft: spacing.lg, paddingVertical: spacing.md, gap: spacing.xs },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   title: { fontWeight: '600', flexShrink: 1 },
-  category: { fontSize: 10, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radii.sm, overflow: 'hidden' },
+  category: { fontSize: 11, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radii.sm, overflow: 'hidden' },
   meta: { fontSize: 11, lineHeight: 17 },
   locate: { minWidth: 48, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.6 },

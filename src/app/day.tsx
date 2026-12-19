@@ -7,7 +7,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Moment } from '@/components/annual/months';
 import { EmptyState, LoadError, PageLoading, PageState } from '@/components/empty-state';
 import { SummaryDateSheet } from '@/components/summary-date-sheet';
-import { ButtonLabel, IconButton, SecondaryButton } from '@/components/ui/buttons';
+import { PageRetry } from '@/components/ui/page-retry';
+import { IconButton } from '@/components/ui/buttons';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionTitle } from '@/components/ui/settings';
 import { getDayReview, listDayMoments, type DayCursor } from '@/database/day-review';
@@ -16,7 +17,7 @@ import { useLocalDay } from '@/hooks/use-local-day';
 import { usePagedList } from '@/hooks/use-paged-list';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { fonts, radii, spacing } from '@/theme/tokens';
-import { dateKey, formatTime, weekdayLabel } from '@/utils/date';
+import { formatNightTime, weekdayLabel } from '@/utils/date';
 import { localDateKey, parseLocalDateKey } from '@/utils/entry-time-range';
 import { pixelDayRoute, reviewDate, reviewRoute, shiftDay, summaryRoute } from '@/utils/review-navigation';
 import { timePixelColor } from '@/utils/time-pixel-colors';
@@ -92,8 +93,9 @@ function DayContent({ day }: { day: string }) {
   return <FlatList data={page.items} keyExtractor={item => item.kind + (item.followUpId ?? item.id)}
     onEndReached={page.more} contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}
     ListHeaderComponent={<>
+      <View style={[styles.card, { backgroundColor: theme.surface }]}>
       <Pressable accessibilityRole="button" accessibilityHint="查看或修改当天的地点与人生阶段"
-        onPress={() => router.push(pixelDayRoute(day))} style={[styles.card, { backgroundColor: theme.surface }]}>
+        onPress={() => router.push(pixelDayRoute(day))} style={styles.openPixels}>
         <View style={styles.row}>
           <Text style={[styles.sub, { color: theme.text }]}>时光像素</Text>
           <Text style={[styles.action, { color: theme.accent }]}>{data.pixels.length ? '查看' : '记录这一天'} ›</Text>
@@ -105,12 +107,16 @@ function DayContent({ day }: { day: string }) {
           {!!pixel.note && <Text style={[styles.note, { color: theme.secondary }]}>{pixel.note}</Text>}
         </View>)}
       </Pressable>
+      {!!sleep && <Pressable accessibilityRole="button" onPress={() => router.push(('/sleep-log/stats?night=' + day) as Href)}
+        style={[styles.row, styles.sleep, { borderTopColor: theme.border }]}>
+        <Text style={[styles.label, { color: theme.secondary }]}>当晚入睡</Text>
+        <Text style={[styles.action, { color: theme.accent }]}>{formatNightTime(day, sleep)} ›</Text>
+      </Pressable>}
+      </View>
       <View style={[styles.row, styles.links]}>
         {link('周总结', summaryRoute('week', day))}
         {link('月总结', summaryRoute('month', day))}
         {data.mapped > 0 && link('当天足迹', reviewRoute('footprint-map', span))}
-        {sleep && link('入睡 ' + (dateKey(sleep) > day ? '次日 ' : '') + formatTime(sleep),
-          ('/sleep-log/stats?night=' + day) as Href)}
       </View>
       <View style={styles.row}>
         <SectionTitle first>{data.entries + ' 条日记 · ' + data.replies + ' 条后续'}</SectionTitle>
@@ -120,8 +126,7 @@ function DayContent({ day }: { day: string }) {
     renderItem={({ item }) => <View style={[styles.moment, { backgroundColor: theme.surface }]}><Moment item={item} /></View>}
     ListEmptyComponent={<EmptyState compact symbol="" title={data.entries || data.replies ? '当天没有可展示的片段' : '这一天还没有日记'}
       description={data.entries || data.replies ? '设为不再回忆的日记及后续不会在这里预览。' : '点右上角，记下这一天。'} />}
-    ListFooterComponent={page.error ? <SecondaryButton onPress={() => void page.reload()}>
-      <ButtonLabel tone="secondary">读取失败，点击重试</ButtonLabel></SecondaryButton> : null} />;
+    ListFooterComponent={page.error ? <PageRetry retry={page.retry} refresh={page.refreshFailed} /> : null} />;
 }
 
 const styles = StyleSheet.create({
@@ -132,13 +137,15 @@ const styles = StyleSheet.create({
   date: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   title: { fontSize: 16, fontFamily: fonts.serif, fontWeight: '600' },
   list: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxl },
-  card: { padding: spacing.lg, borderRadius: radii.lg },
+  openPixels: { minHeight: 44, justifyContent: 'center', paddingVertical: spacing.md },
+  sleep: { minHeight: 44, paddingVertical: spacing.sm, alignContent: 'center', borderTopWidth: StyleSheet.hairlineWidth },
+  card: { paddingHorizontal: spacing.lg, borderRadius: radii.lg },
   pixel: { borderLeftWidth: 3, paddingLeft: spacing.md, marginTop: spacing.md },
   sub: { fontWeight: '600', fontSize: 14 },
-  label: { fontSize: 11, fontWeight: '400' },
+  label: { fontSize: 12, fontWeight: '400' },
   note: { marginTop: spacing.xs, fontSize: 12, lineHeight: 19 },
   links: { columnGap: spacing.md, marginBottom: spacing.sm },
   link: { minHeight: 44, justifyContent: 'center' },
-  action: { fontWeight: '600', fontSize: 11 },
+  action: { fontWeight: '600', fontSize: 12 },
   moment: { marginBottom: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radii.lg },
 });

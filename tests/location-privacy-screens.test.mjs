@@ -20,6 +20,7 @@ const sources = new Map(['location/[name]', 'compose'].map(name => [name, ts.tra
 
 async function mount(screen, mode, answers = [], { db, params = {} } = {}) {
   const writes = [];
+  const publishedTimes = [];
   const hooks = [];
   const effects = [];
   let index = 0;
@@ -37,6 +38,7 @@ async function mount(screen, mode, answers = [], { db, params = {} } = {}) {
     'react/jsx-runtime': jsx,
     react: { useState: slot, useRef: current => slot({ current })[0], useMemo: fn => fn(),
       useEffect: fn => effects.push(fn), useEffectEvent: fn => fn, useCallback: fn => fn },
+    'expo-router/react-navigation': { usePreventRemove: noop },
     'expo-router': { router: {
       canGoBack: () => true, back: () => writes.push('back'), replace: route => writes.push(['replace', route.params.name]),
       push: route => writes.push(['push', route.params.id]), setParams: next => Object.assign(params, next),
@@ -62,10 +64,12 @@ async function mount(screen, mode, answers = [], { db, params = {} } = {}) {
       saveLocationDetail: async (_, name, detail) => writes.push(['address', name, detail.address]),
       clearCoordinatesForLocation: (_, name) => writes.push(['clear', name]),
       updateLocationCoordinates: (_, name, coords) => writes.push(['update', name, coords.latitude]),
-      updateEntryWithDetails: (_, id, data) => { writes.push(['publish', id, data.latitude]); return []; },
+      updateEntryWithDetails: (_, id, data) => { publishedTimes.push(data.occurredAt); writes.push(['publish', id, data.latitude]); return []; },
     },
     '@/database/template-repository': { listJournalTemplates: async () => [] },
     '@/database/edit-recovery': { readEditState: async () => null },
+    '@/components/occurrence-picker': { OccurrencePicker: 'OccurrencePicker' },
+    '@/hooks/use-media-task': { useMediaTask: () => ({ busy: false, running: { current: false } }) },
     '@/hooks/use-compose-suggestions': { useComposeSuggestions: () => ({}) },
     '@/hooks/use-compose-recovery': { useComposeRecovery: () => ({
       pause: () => writes.push('pause'), resume: () => writes.push('resume'),
@@ -83,7 +87,7 @@ async function mount(screen, mode, answers = [], { db, params = {} } = {}) {
   render();
   effects.forEach(run => run());
   await new Promise(resolve => setImmediate(resolve));
-  return { render, writes };
+  return { render, writes, publishedTimes };
 }
 
 function find(node, type) {
@@ -143,6 +147,25 @@ test('cancelling a changed location in compose keeps autosave enabled and allows
   assert.deepEqual(writes, []);
   await save();
   assert.deepEqual(writes, ['pause', ['publish', 'a', 30.12], ['address', '家', '家'], 'back']);
+});
+
+test('the occurrence sheet blocks saving until confirmed and dismissal keeps the original timestamp', async () => {
+  const { render, writes, publishedTimes } = await mount('compose', 'ask', ['approximate']);
+  const open = () => find(render(), props => props.accessibilityLabel?.startsWith('修改发生时间')).onPress();
+  open();
+  const save = find(render(), 'Header').action;
+  assert.equal(save.disabled, true);
+  save.onPress();
+  assert.deepEqual(writes, []);
+  const picker = find(render(), 'OccurrencePicker');
+  picker.onClose();
+  open();
+  assert.equal(find(render(), 'OccurrencePicker').iso, picker.iso);
+  const newTime = new Date(2026, 0, 1, 14, 35).toISOString();
+  find(render(), 'OccurrencePicker').onSelect(newTime);
+  find(render(), 'Header').action.onPress();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(publishedTimes, [newTime]);
 });
 
 async function mountPlace(t, overrides = {}) {

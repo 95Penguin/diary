@@ -234,3 +234,24 @@ test('week bars show reply counts when no new entries exist and do not plot futu
   assert.equal(bars[3].props.children[0].props.children, '');
   assert.ok(bars[3].props.disabled);
 });
+
+test('shared profile header keeps the settings layout and three separate edit actions', () => {
+  const { ProfileHeader } = loadComponent('../profile-header', { dependencies: {
+    'expo-image': { Image: 'Image' },
+    '@/preferences/app-preferences': { useAppPreferences: () => ({
+      preferences: { nickname: '拾时', signature: '签名' }, readingTheme: theme,
+    }) },
+    '@/theme/tokens': { colors: {}, fonts: {}, radii: {}, spacing: { xs: 4, sm: 8, md: 12 } },
+  } });
+  const events = [];
+  const header = ProfileHeader({ onEdit: name => events.push(name) });
+  const [avatar, info] = header.props.children;
+  assert.equal(info.props.style.gap, 4);
+  avatar.props.onPress();
+  for (const item of info.props.children) {
+    assert.equal(item.props.style({ pressed: false })[0].minHeight, 24);
+    assert.equal(item.props.children.props.numberOfLines, 1);
+    item.props.onPress();
+  }
+  assert.deepEqual(events, ['avatar', 'nickname', 'signature']);
+});

@@ -1,3 +1,4 @@
+import { includeReplyMedia } from './follow-up-draft.ts';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { parseJsonArray } from './row-helpers.ts';
@@ -9,6 +10,7 @@ import { publishJournalDataChange } from '../utils/journal-data-events.ts';
 export async function listReferencedMediaUris(db: SQLiteDatabase): Promise<string[]> {
   const referenced = new Set<string>();
   await includePendingMedia(db, referenced);
+  await includeReplyMedia(db, referenced);
   const capsule = await readCapsuleDraft(db);
   for (const image of capsule?.images ?? []) {
     for (const uri of [image.uri, image.pairedVideoUri, image.thumbnailUri]) if (uri) referenced.add(uri);

@@ -8,4 +8,5 @@ export function saveBackupToDirectory(
   filenameBase: string,
   maxBackups?: number,
 ): Promise<SavedDirectoryBackup>;
-export function saveBackupFileToDirectory(directoryUri: string, sourceUri: string, filenameBase: string, maxBackups?: number): Promise<SavedDirectoryBackup>;
+export function saveBackupFileToDirectory(directoryUri: string, sourceUri: string, filenameBase: string, maxBackups?: number,
+  progress?: (written: number, size: number) => void): Promise<SavedDirectoryBackup>;

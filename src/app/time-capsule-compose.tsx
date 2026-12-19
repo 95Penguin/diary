@@ -17,7 +17,7 @@ import { useTimeCapsuleDraft } from '@/hooks/use-time-capsule-draft';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { colors, radii, spacing } from '@/theme/tokens';
 import { recordAppError } from '@/utils/app-error-log';
-import { pickCapsuleMedia } from '@/utils/capsule-media';
+import { pickDraftMedia } from '@/utils/draft-media';
 import { capsuleOpenValue, formatFullDate, parseLocalDateTime, toLocalDateTimeInput } from '@/utils/date';
 import { inspectMediaFile } from '@/utils/media-metadata';
 import { scheduleTimeCapsuleNotification } from '@/utils/time-capsule-notifications';
@@ -77,7 +77,7 @@ export default function TimeCapsuleComposeScreen() {
     action.current = true;
     setBusy('media');
     try {
-      const picked = await pickCapsuleMedia(5 - draft.images.length, preferences.imageSaveQuality);
+      const picked = await pickDraftMedia(5 - draft.images.length, preferences.imageSaveQuality);
       if (picked) {
         change({ images: [...draft.images, ...picked.images] });
         await showAppDialog({ title: '媒体已准备好', message: picked.message });

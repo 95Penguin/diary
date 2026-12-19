@@ -1,3 +1,4 @@
+import { checkReplyDraft, clearReplyDraft, type ReplyDraft } from './follow-up-draft.ts';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { getMetadataCatalog, saveMetadataCatalog, type LocationCategory, type LocationDetail } from './metadata-catalog.ts';
@@ -134,6 +135,11 @@ export async function listEntryFilterOptions(db: SQLiteDatabase): Promise<EntryF
 
 const pendingLocation = `deleted_at IS NULL AND location_name IS NOT NULL AND TRIM(location_name) != ''
   AND (latitude IS NULL OR longitude IS NULL)`;
+export async function countPendingLocations(db: SQLiteDatabase) {
+  const row = await db.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM entries WHERE ' + pendingLocation);
+  return row?.count ?? 0;
+}
+
 export const PENDING_FOOTPRINT_PAGE_SIZE = 30;
 
 export async function listPendingFootprintEntries(
@@ -875,10 +881,16 @@ export async function createFollowUpWithImages(
   entryId: string,
   content: string,
   images: EntryAssetInput[],
+  expectedDraft?: ReplyDraft | null,
 ) {
   const id = createId(); const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
-    const txn = db;
+  await withWriteTransaction(db, async txn => {
+    if (expectedDraft !== undefined) {
+      const active = await txn.getFirstAsync('SELECT id FROM entries WHERE id = ? AND deleted_at IS NULL', entryId);
+      if (!active) throw new Error('entry-no-longer-available');
+      await checkReplyDraft(txn, entryId, expectedDraft);
+      for (const image of expectedDraft?.images ?? []) await saveMediaMetadata(txn, image.uri, image.metadata);
+    }
     await txn.runAsync(
       'INSERT INTO follow_ups (id, entry_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
       id, entryId, content.trim(), now, now,
@@ -887,7 +899,7 @@ export async function createFollowUpWithImages(
       'INSERT INTO follow_up_images (id, follow_up_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       createId(), id, image.uri, image.width, image.height, index, now, image.mediaType ?? 'image', image.pairedVideoUri ?? null, image.duration ?? null, image.thumbnailUri ?? null,
     );
-    await setPendingText(txn, 'follow-up', entryId, null);
+    await clearReplyDraft(txn, entryId);
   });
   publishJournalDataChange('entries', 'media');
   return id;

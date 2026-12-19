@@ -160,7 +160,7 @@ const styles = StyleSheet.create({
   table: { marginTop: spacing.xs, paddingVertical: spacing.md, gap: spacing.sm },
   cell: { flex: 1, fontSize: 11, lineHeight: 17 },
   column: { width: '16%', fontSize: 11, textAlign: 'right', fontVariant: ['tabular-nums'] },
-  delta: { width: '31%', fontSize: 10, lineHeight: 15, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  delta: { width: '31%', fontSize: 11, lineHeight: 15, textAlign: 'right', fontVariant: ['tabular-nums'] },
   strong: { fontWeight: '600' },
   details: { paddingTop: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth },
   pressed: { opacity: 0.65 },

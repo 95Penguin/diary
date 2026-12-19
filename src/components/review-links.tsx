@@ -5,11 +5,12 @@ import { SectionTitle } from '@/components/ui/settings';
 import type { StatisticsSnapshot } from '@/database/statistics-repository';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { radii, spacing } from '@/theme/tokens';
-import { localDateKey } from '@/utils/entry-time-range';
+import { slotOptions } from '@/utils/entry-filter-labels';
+import { encodeEntryDateRange, localDateKey } from '@/utils/entry-time-range';
 import { reviewRoute } from '@/utils/review-navigation';
 import { rangeDays } from '@/utils/summary-period';
 
-const times = ['凌晨', '上午', '下午', '晚上'];
+const times = slotOptions.map(item => item.label);
 const hours = ['0–6 时', '6–12 时', '12–18 时', '18–24 时'];
 
 export function ReviewLinks({ current }: { current: StatisticsSnapshot }) {
@@ -21,9 +22,13 @@ export function ReviewLinks({ current }: { current: StatisticsSnapshot }) {
     <SectionTitle>{peak ? '时间分布' : '这段时间'}</SectionTitle>
     <View style={[styles.card, { backgroundColor: theme.surface }]}>
       {!!peak && <>
-        <Text style={[styles.note, { color: theme.secondary }]}>按日记的发生时间统计</Text>
+        <Text style={[styles.note, { color: theme.secondary }]}>按发生时间统计，点时段查看日记</Text>
         <View style={[styles.row, styles.slots, { borderBottomColor: theme.border }]}>
-          {current.timeSlots.map((count, i) => <View key={times[i]} style={styles.slot}
+          {current.timeSlots.map((count, i) => <Pressable key={times[i]} style={styles.slot}
+            accessibilityRole="button" disabled={!count} accessibilityState={{ disabled: !count }}
+            onPress={() => router.push({ pathname: '/search', params: {
+              kind: 'slot', value: String(i), time: encodeEntryDateRange(range.start, range.end),
+            } })}
             accessible accessibilityLabel={times[i] + '，' + hours[i] + '，' + count + ' 条日记'}>
             <Text style={[styles.label, { color: count === peak ? theme.accent : theme.text }]}>{count} 条</Text>
             <View style={[styles.track, { backgroundColor: theme.border }]}>
@@ -31,7 +36,7 @@ export function ReviewLinks({ current }: { current: StatisticsSnapshot }) {
             </View>
             <Text style={[styles.name, { color: theme.text }]}>{times[i]}</Text>
             <Text style={[styles.hour, { color: theme.secondary }]}>{hours[i]}</Text>
-          </View>)}
+          </Pressable>)}
         </View>
       </>}
       <View style={styles.row}>
@@ -54,6 +59,6 @@ const styles = StyleSheet.create({
   fill: { height: 5, borderRadius: 3 },
   label: { fontWeight: '600', fontSize: 12, textAlign: 'center' },
   name: { fontSize: 12 },
-  hour: { fontSize: 10, textAlign: 'center', marginTop: 2 },
+  hour: { fontSize: 11, textAlign: 'center', marginTop: 2 },
   link: { flex: 1, minHeight: 44, justifyContent: 'center' },
 });

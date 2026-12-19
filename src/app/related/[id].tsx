@@ -80,7 +80,7 @@ function RelatedList({ source, kind, revision, add }: {
     const page = await listRelatedEntries(db, source.id, kind, { cursor, limit: 20 });
     return { items: page.entries, next: page.nextCursor };
   }, [db, source.id, kind]);
-  const { items, more, error, reload } = usePagedList(read, 0, revision);
+  const { items, more, error, reload, retry } = usePagedList(read, 0, revision);
 
   if (error && !items?.length) return <LoadError title="关联记录暂时无法加载" onRetry={reload} />;
   if (!items) return <PageLoading />;
@@ -92,7 +92,7 @@ function RelatedList({ source, kind, revision, add }: {
     <FlatList data={items} keyExtractor={item => item.id} onEndReached={more} onEndReachedThreshold={0.4}
       contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}
       initialNumToRender={8} maxToRenderPerBatch={8} windowSize={7}
-      ListFooterComponent={error ? <CompactPillButton onPress={reload} style={{ backgroundColor: theme.surface }}>
+      ListFooterComponent={error ? <CompactPillButton onPress={retry} style={{ backgroundColor: theme.surface }}>
         <Text style={[styles.action, { color: theme.accent }]}>加载失败，点按重试</Text>
       </CompactPillButton> : null}
       renderItem={({ item }) => {

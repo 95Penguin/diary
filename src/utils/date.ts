@@ -5,6 +5,10 @@ export function formatTime(iso: string) {
   return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
 }
 
+export function formatNightTime(night: string, iso: string) {
+  return (dateKey(iso) > night ? '次日 ' : '') + formatTime(iso);
+}
+
 export function formatListDateTime(iso: string) {
   return toLocalDateTimeInput(iso).replace(/-/g, '/');
 }

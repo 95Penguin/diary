@@ -1,6 +1,7 @@
 import type { EntryListFilters } from '@/database/journal-repository';
 import { formatEntryDateRange, parseEntryDateRange } from './entry-time-range.ts';
 
+export const slotOptions = ['凌晨', '上午', '下午', '晚上'].map((label, i) => ({ value: String(i), label }));
 export const timeOptions = [
   { value: 'today', label: '今天' }, { value: '7days', label: '近 7 天' },
   { value: '30days', label: '近 30 天' }, { value: 'year', label: '今年' },
@@ -15,7 +16,7 @@ export function activeEntryFilters(filters: EntryListFilters) {
   const time = range && range.start === range.end ? range.start.replace(/-/g, '.')
     : formatEntryDateRange(filters.time) ?? timeOptions.find((item) => item.value === filters.time)?.label;
   const labels = {
-    time, tag: filters.tag && '#' + filters.tag, location: filters.location, mood: filters.mood, weather: filters.weather,
+    time, slot: slotOptions.find(item => item.value === filters.slot)?.label, tag: filters.tag && '#' + filters.tag, location: filters.location, mood: filters.mood, weather: filters.weather,
     media: mediaOptions.find((item) => item.value === filters.media)?.label,
     favorite: filters.favorite && '已收藏', followUp: filters.followUp && (filters.followUp === 'no' ? '无后续' : '有后续'),
   };

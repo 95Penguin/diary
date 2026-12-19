@@ -1,3 +1,4 @@
+import { readReplyDraft } from './follow-up-draft.ts';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type { DeletedEntry } from '@/domain/journal';
 import { cleanupOrphanMediaMetadata, removableMedia } from './media-maintenance.ts';
@@ -88,11 +89,15 @@ export async function permanentlyDeleteEntry(db: SQLiteDatabase, id: string) {
      SELECT i.thumbnail_uri AS uri FROM follow_up_images i JOIN follow_ups f ON f.id = i.follow_up_id WHERE f.entry_id = ? AND i.thumbnail_uri IS NOT NULL`,
     id, id, id, id, id, id,
   );
+  const pending = await readReplyDraft(db, id).catch(() => null);
+  for (const image of pending?.images ?? []) {
+    for (const uri of [image.uri, image.thumbnailUri, image.pairedVideoUri]) if (uri) images.push({ uri });
+  }
   let removed = false;
   await db.withTransactionAsync(async () => {
     removed = (await db.runAsync('DELETE FROM entries WHERE id = ? AND deleted_at IS NOT NULL', id)).changes > 0;
     if (!removed) return;
-    await db.runAsync('DELETE FROM kv_store WHERE key IN (?, ?, ?)', 'edit:' + id, 'follow-up:' + id, 'edit-state:' + id);
+    await db.runAsync('DELETE FROM kv_store WHERE key IN (?, ?, ?, ?)', 'reply-draft:' + id, 'edit:' + id, 'follow-up:' + id, 'edit-state:' + id);
   });
   if (!removed) return [];
   await cleanupOrphanMediaMetadata(db).catch(() => undefined);
@@ -133,7 +138,7 @@ export async function cleanupExpiredTrash(db: SQLiteDatabase, retentionDays = 30
   );
   const deleted = await db.runAsync('DELETE FROM entries WHERE deleted_at IS NOT NULL AND deleted_at < ?', cutoff);
   await db.runAsync(`DELETE FROM kv_store
-    WHERE (key LIKE 'edit-state:%' OR key LIKE 'edit:%' OR key LIKE 'follow-up:%')
+    WHERE (key LIKE 'reply-draft:%' OR key LIKE 'edit-state:%' OR key LIKE 'edit:%' OR key LIKE 'follow-up:%')
     AND NOT EXISTS (SELECT 1 FROM entries WHERE id = substr(key, instr(key, ':') + 1))`);
   if (!deleted.changes) return [];
   await cleanupOrphanMediaMetadata(db).catch(() => undefined);

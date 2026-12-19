@@ -1,3 +1,4 @@
+import { PageRetry } from '@/components/ui/page-retry';
 import { LoadError, PageLoading } from '@/components/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useState } from 'react';
@@ -20,21 +21,22 @@ const DAY = 24 * 60 * 60 * 1000;
 
 export default function TrashScreen() {
   const db = useSQLiteContext();
-  const { readingBodyStyle, readingFontFamily, readingTheme } = useAppPreferences();
+  const { fontScale, readingBodyStyle, readingFontFamily, readingTheme } = useAppPreferences();
   const [workingId, setWorkingId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<DeletedEntrySummary | null>(null);
   const [pendingCapsuleDelete, setPendingCapsuleDelete] = useState<DeletedEntrySummary | null>(null);
   const [toast, setToast] = useState('');
-  const [openedAt] = useState(() => Date.now());
+  const [openedAt, setOpenedAt] = useState(() => Date.now());
 
   const read = useCallback(async (cursor: TrashCursor | null) => {
     if (!cursor) {
+      setOpenedAt(Date.now());
       (await cleanupExpiredTrash(db)).forEach(deleteJournalImage);
       (await cleanupExpiredTimeCapsules(db)).forEach(deleteJournalImage);
     }
     return listTrashPage(db, cursor);
   }, [db]);
-  const { items, error: loadError, reload: load, more } = usePagedList(read);
+  const { items, retry, refreshFailed, error: loadError, reload: load, more } = usePagedList(read);
 
   function notify(message: string) {
     setToast(message);
@@ -83,8 +85,8 @@ export default function TrashScreen() {
   return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
     <PageHeader title="回收站" />
     {toast ? <View style={styles.toast}><Text style={styles.toastText}>{toast}</Text></View> : null}
-    {loadError ? <LoadError title="回收站暂时没有加载出来" onRetry={() => void load()} /> : !items ? <PageLoading /> :
-      <FlatList data={items} keyExtractor={(item) => item.kind + ':' + item.id} onEndReached={more}
+    {loadError && !items?.length ? <LoadError title="回收站暂时没有加载出来" onRetry={() => void load()} /> : !items ? <PageLoading /> :
+      <FlatList data={items} keyExtractor={(item) => item.kind + ':' + item.id} onEndReached={more} ListFooterComponent={loadError ? <PageRetry retry={retry} refresh={refreshFailed} /> : null}
         windowSize={7} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}
         ListHeaderComponent={<Text style={[styles.note, { color: readingTheme.secondary }]}>记录将在移入回收站 30 天后自动清理</Text>}
         ListEmptyComponent={<View style={styles.empty}>
@@ -103,10 +105,10 @@ export default function TrashScreen() {
                 : <EntryTimestamp iso={item.occurredAt} style={[styles.date, { color: readingTheme.accent }]} />}
               <Text numberOfLines={capsule ? 2 : 3} style={[styles.content, {
                 color: capsule ? readingTheme.text : readingBodyStyle.color, fontFamily: capsule ? fonts.serif : readingFontFamily,
-                lineHeight: 22 * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing,
+                fontSize: 14 * fontScale, lineHeight: 22 * fontScale * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing,
               }]}>{item.content}</Text>
               <View style={styles.cardFooter}>
-                <Text style={[styles.remaining, { color: readingTheme.secondary }]}>还剩 {days} 天</Text>
+                <Text style={[styles.remaining, { color: days <= 3 ? readingTheme.warning : readingTheme.secondary }]}>{days === 1 ? '不足 24 小时' : '还剩 ' + days + ' 天'}</Text>
                 <View style={styles.actions}>
                   <Pressable disabled={!!workingId} hitSlop={8} onPress={() => capsule ? setPendingCapsuleDelete(item) : setPendingDelete(item)}>
                     <Text style={[styles.delete, { color: readingTheme.danger }]}>永久删除</Text>
@@ -128,12 +130,12 @@ export default function TrashScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1 },
 
-  scroll: { paddingHorizontal: spacing.xl, paddingTop: spacing.md, paddingBottom: spacing.xxxl }, note: { marginBottom: spacing.sm, fontSize: 10, textAlign: 'center' },
+  scroll: { paddingHorizontal: spacing.xl, paddingTop: spacing.md, paddingBottom: spacing.xxxl }, note: { marginBottom: spacing.sm, fontSize: 11, textAlign: 'center' },
   groupTitle: { marginTop: spacing.xs, marginBottom: spacing.sm, fontFamily: fonts.serif, fontSize: 14, fontWeight: '600' },
   empty: { alignItems: 'center', paddingTop: 100 }, emptyTitle: { fontFamily: fonts.serif, fontSize: 18 }, emptyText: { marginTop: spacing.sm, fontSize: 11 },
   card: { marginBottom: spacing.md, padding: spacing.lg, borderRadius: radii.lg },
-  date: { color: colors.primary, fontSize: 10, fontWeight: '700' }, content: { marginTop: spacing.sm, fontSize: 14, lineHeight: 22 },
-  cardFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.lg }, remaining: { fontSize: 10 }, actions: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
+  date: { color: colors.primary, fontSize: 12, fontWeight: '700' }, content: { marginTop: spacing.sm, fontSize: 14, lineHeight: 22 },
+  cardFooter: { flexWrap: 'wrap', rowGap: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.lg }, remaining: { fontSize: 11 }, actions: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
   delete: { color: colors.danger, fontSize: 11 }, restoreButton: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.primary }, restoreText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
   toast: { position: 'absolute', zIndex: 10, top: 62, alignSelf: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.text }, toastText: { color: '#FFFFFF', fontSize: 11 },
 });

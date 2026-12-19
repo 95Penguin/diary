@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { getJournalStats, getLastExportAt } from './journal-repository.ts';
+import { countPendingLocations, getJournalStats, getLastExportAt } from './journal-repository.ts';
 import type { JournalStats } from '@/domain/journal';
 
 export type DataHealthReport = {
@@ -9,6 +9,7 @@ export type DataHealthReport = {
   databaseMessage: string;
   foreignKeyIssues: number;
   invalidDates: number;
+  pendingLocations: number;
   referencedMediaFiles: number;
   missingMediaFiles: number;
   expiredTrashEntries: number;
@@ -29,14 +30,14 @@ export async function runDataHealthCheck(
   db: SQLiteDatabase,
   mediaExists: (uri: string) => boolean | Promise<boolean>,
 ): Promise<DataHealthReport> {
-  const [quickRows, foreignRows, dateRow, expiredRow, mediaRows, lastExportAt, stats] = await Promise.all([
+  const [quickRows, foreignRows, dateRow, expiredRow, mediaRows, lastExportAt, stats, pendingLocations] = await Promise.all([
     db.getAllAsync<{ quick_check: string }>('PRAGMA quick_check'),
     db.getAllAsync<Record<string, unknown>>('PRAGMA foreign_key_check'),
     db.getFirstAsync<{ count: number }>(`SELECT COUNT(*) AS count FROM entries
       WHERE julianday(occurred_at) IS NULL OR julianday(created_at) IS NULL OR julianday(updated_at) IS NULL`),
     db.getFirstAsync<{ count: number }>(`SELECT
-      (SELECT COUNT(*) FROM entries WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', '-30 days'))
-      + (SELECT COUNT(*) FROM time_capsules WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', '-30 days')) AS count`),
+      (SELECT COUNT(*) FROM entries WHERE deleted_at IS NOT NULL AND julianday(deleted_at) < julianday('now', '-30 days'))
+      + (SELECT COUNT(*) FROM time_capsules WHERE deleted_at IS NOT NULL AND julianday(deleted_at) < julianday('now', '-30 days')) AS count`),
     db.getAllAsync<{ uri: string | null }>(`
       SELECT uri FROM entry_images
       UNION ALL SELECT paired_video_uri AS uri FROM entry_images WHERE paired_video_uri IS NOT NULL
@@ -47,11 +48,17 @@ export async function runDataHealthCheck(
     `),
     getLastExportAt(db),
     getJournalStats(db),
+    countPendingLocations(db),
   ]);
   const mediaUris = [...new Set(mediaRows.map((row) => row.uri?.trim()).filter((uri): uri is string => Boolean(uri)))];
-  const existence = await Promise.all(mediaUris.map(async (uri) => {
-    try { return await mediaExists(uri); } catch { return false; }
-  }));
+  let missingMediaFiles = 0;
+  for (let i = 0; i < mediaUris.length; i += 32) {
+    if (i) await new Promise(resolve => setTimeout(resolve, 0));
+    const results = await Promise.all(mediaUris.slice(i, i + 32).map(async uri => {
+      try { return await mediaExists(uri); } catch { return false; }
+    }));
+    missingMediaFiles += results.filter(exists => !exists).length;
+  }
   const databaseMessages = quickRows.map((row) => row.quick_check);
   const databaseOk = databaseMessages.length === 1 && databaseMessages[0] === 'ok';
   return {
@@ -61,9 +68,9 @@ export async function runDataHealthCheck(
     foreignKeyIssues: foreignRows.length,
     invalidDates: Number(dateRow?.count ?? 0),
     referencedMediaFiles: mediaUris.length,
-    missingMediaFiles: existence.filter((exists) => !exists).length,
+    missingMediaFiles,
     expiredTrashEntries: Number(expiredRow?.count ?? 0),
     lastExportAt,
-    stats,
+    stats, pendingLocations,
   };
 }

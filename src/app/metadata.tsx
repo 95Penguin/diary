@@ -249,7 +249,7 @@ const styles = StyleSheet.create({
   duplicateCard: { marginBottom: spacing.sm, padding: spacing.md, borderRadius: radii.md }, duplicateNames: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   duplicateName: { flex: 1, fontSize: 12, fontWeight: '700' }, duplicateSwap: { color: colors.primary, fontSize: 13 }, duplicateReason: { marginTop: spacing.xs, fontSize: 11 },
   duplicateActions: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md, marginTop: spacing.md }, keepButton: { flex: 1, minHeight: 44, justifyContent: 'center' }, mergeAction: { color: colors.primary, fontSize: 11, fontWeight: '700' },
-  addButton: { paddingHorizontal: spacing.sm }, addText: { color: colors.primary, fontSize: 10, fontWeight: '700' },
+  addButton: { paddingHorizontal: spacing.sm }, addText: { color: colors.primary, fontSize: 11, fontWeight: '700' },
   card: { overflow: 'hidden', borderRadius: radii.md },
   itemRow: { minHeight: 54, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth },
   itemMain: { flex: 1, minWidth: 0, paddingVertical: spacing.sm }, itemName: { fontSize: 12, fontWeight: '600' }, itemAddress: { marginTop: 2, fontSize: 11 }, itemCount: { marginTop: 2, fontSize: 11 },

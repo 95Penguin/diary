@@ -146,5 +146,5 @@ const styles = StyleSheet.create({
   item: { width: 150, height: ITEM_HEIGHT, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
   label: { fontSize: 15, textAlign: 'center' },
   selectedLabel: { fontSize: 18, fontWeight: '700' },
-  count: { minWidth: 38, fontSize: 10 },
+  count: { minWidth: 38, fontSize: 11 },
 });

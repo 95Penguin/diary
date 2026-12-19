@@ -60,7 +60,7 @@ export default function MediaLibraryScreen() {
 
   function openEntry(item: LibraryMedia) {
     closePreview();
-    router.push({ pathname: '/entry/[id]', params: { id: item.entryId } });
+    router.push({ pathname: '/entry/[id]', params: { id: item.entryId, ...(item.source === 'followUp' ? { followUpId: item.sourceId } : {}) } });
   }
 
   function closeDetails() {
@@ -224,11 +224,11 @@ const styles = StyleSheet.create({
   filters: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth },
   filter: { minWidth: 58, alignItems: 'center', paddingHorizontal: spacing.md, paddingVertical: 7, borderRadius: radii.pill }, filterActive: { backgroundColor: colors.primarySoft },
   filterText: { fontSize: 12 }, filterTextActive: { color: colors.primary, fontWeight: '700' }, list: { paddingHorizontal: spacing.md, paddingBottom: spacing.xxxl },
-  monthHeader: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: spacing.sm, paddingBottom: 6 }, monthButton: { minHeight: 36, justifyContent: 'center' }, month: { fontFamily: fonts.serif, fontSize: 16, fontWeight: '600' }, monthCount: { fontSize: 10, lineHeight: 14 },
+  monthHeader: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: spacing.sm, paddingBottom: 6 }, monthButton: { minHeight: 36, justifyContent: 'center' }, month: { fontFamily: fonts.serif, fontSize: 16, fontWeight: '600' }, monthCount: { fontSize: 11, lineHeight: 14 },
   mediaRow: { flexDirection: 'row', marginBottom: 4 },
   viewer: { flex: 1, backgroundColor: '#101411' }, viewerPager: { flex: 1 }, viewerPage: { flex: 1 }, viewerTop: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.lg, paddingBottom: spacing.md, backgroundColor: '#00000066' },
-  viewerButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: '#FFFFFF22' }, viewerButtonText: { color: '#FFFFFF', fontSize: 30, lineHeight: 34, fontWeight: '300' }, infoButtonText:{color:'#FFFFFF',fontFamily:fonts.serif,fontSize:18,fontWeight:'700'}, viewerHeading: { flex: 1, alignItems: 'center' }, viewerDateTime: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' }, viewerCount: { marginTop: 2, color: '#FFFFFFCC', fontSize: 10, fontWeight: '600' },
-  viewerBottom: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.md, paddingHorizontal: spacing.lg, paddingTop: spacing.md, backgroundColor: '#00000088' }, viewerCaption: { flex: 1 }, viewerSource: { marginBottom: 3, color: '#FFFFFFB3', fontSize: 10, fontWeight: '700' }, viewerDescription: { color: '#FFFFFFE6', fontSize: 13, lineHeight: 20 },
+  viewerButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: '#FFFFFF22' }, viewerButtonText: { color: '#FFFFFF', fontSize: 30, lineHeight: 34, fontWeight: '300' }, infoButtonText:{color:'#FFFFFF',fontFamily:fonts.serif,fontSize:18,fontWeight:'700'}, viewerHeading: { flex: 1, alignItems: 'center' }, viewerDateTime: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' }, viewerCount: { marginTop: 2, color: '#FFFFFFCC', fontSize: 11, fontWeight: '600' },
+  viewerBottom: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.md, paddingHorizontal: spacing.lg, paddingTop: spacing.md, backgroundColor: '#00000088' }, viewerCaption: { flex: 1 }, viewerSource: { marginBottom: 3, color: '#FFFFFFB3', fontSize: 11, fontWeight: '700' }, viewerDescription: { color: '#FFFFFFE6', fontSize: 13, lineHeight: 20 },
   openEntry: { flexShrink: 0, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: '#FFFFFFE8' }, openEntryText: { color: colors.text, fontSize: 11, fontWeight: '700' },
   detailSheet:{paddingHorizontal:spacing.xl},detailHeader:{height:52,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},detailTitle:{fontFamily:fonts.serif,fontSize:18,fontWeight:'700'},detailClose:{fontSize:26},detailScroll:{flex:1},detailBody:{paddingBottom:spacing.md},detailRow:{minHeight:43,flexDirection:'row',alignItems:'center',justifyContent:'space-between',borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:'#00000012'},detailLabel:{fontSize:12},detailValue:{fontSize:12,fontWeight:'600'},missingHint:{marginTop:spacing.md,color:colors.danger,fontSize:10,lineHeight:17},secondaryButton:{marginTop:spacing.xl},removeButton:{marginTop:spacing.xl},shareButton:{marginTop:spacing.md},
 });

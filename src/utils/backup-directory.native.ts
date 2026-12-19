@@ -1,4 +1,4 @@
-import { File, FileMode, Paths } from 'expo-file-system';
+import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 
@@ -32,56 +32,79 @@ export async function saveBackupToDirectory(
   }
 }
 
-export async function saveBackupFileToDirectory(directoryUri: string, sourceUri: string, filenameBase: string, maxBackups = 5): Promise<SavedDirectoryBackup> {
+// File.open() on an Android document URI can lose its descriptor between writes.
+// Only the app-private ZIP needs a long-lived handle. File.write() owns and closes
+// its output stream within each call, even when copying takes several minutes.
+const CHUNK_BYTES = 1024 * 1024;
+
+async function copyArchive(source: File, target: File, size: number, progress?: (written: number, size: number) => void) {
+  const input = source.open(FileMode.ReadOnly);
+  try {
+    let copied = 0;
+    let nextYield = 0;
+    while (copied < size) {
+      const chunk = input.readBytes(Math.min(CHUNK_BYTES, size - copied));
+      if (!chunk.length) throw new Error('directory-backup-read-failed');
+      target.write(chunk, { append: copied > 0 });
+      copied += chunk.length;
+      if (copied === size || Date.now() >= nextYield) {
+        progress?.(copied, size);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        nextYield = Date.now() + 50;
+      }
+    }
+  } finally { input.close(); }
+}
+
+async function verifyCopy(source: File, target: File, size: number) {
+  // Some providers do not expose a length or ignore append. Read back the
+  // actual bytes in native code, using the checksum only to detect copy errors.
+  const storedSize = target.size;
+  if (storedSize && storedSize !== size) throw new Error('directory-backup-verification-failed');
+  const original = await LegacyFileSystem.getInfoAsync(source.uri, { md5: true });
+  const stored = await LegacyFileSystem.getInfoAsync(target.uri, { md5: true });
+  if (!original.exists || original.size !== size || !original.md5 ||
+      !stored.exists || stored.isDirectory || original.md5 !== stored.md5) {
+    throw new Error('directory-backup-verification-failed');
+  }
+}
+
+export async function saveBackupFileToDirectory(
+  directoryUri: string, sourceUri: string, filenameBase: string, maxBackups = 5,
+  progress?: (written: number, size: number) => void,
+): Promise<SavedDirectoryBackup> {
   if (Platform.OS !== 'android') throw new Error('directory-backup-unavailable');
   const source = new File(sourceUri);
-  if (!source.exists || !source.size) throw new Error('backup-file-missing');
-  const uri = await LegacyFileSystem.StorageAccessFramework.createFileAsync(directoryUri, filenameBase, ZIP_MIME);
-  const size = source.size;
+  const size = source.exists ? source.size : 0;
+  if (!size) throw new Error('backup-file-missing');
+  if (!directoryUri.startsWith('content://')) throw new Error('directory-backup-invalid-directory');
+  const directory = new Directory(directoryUri);
+  const target = directory.createFile(filenameBase + '.zip', ZIP_MIME);
+  const uri = target.uri;
+  if (uri === directoryUri || target.size > 0) throw new Error('directory-backup-target-exists');
   try {
-    // SAF already created the document. File.copy rejects existing destinations,
-    // and overwriting would delete the provider's document handle.
-    const input = source.open(FileMode.ReadOnly);
-    try {
-      const output = new File(uri).open(FileMode.WriteOnly);
-      try {
-        let copied = 0;
-        while (copied < size) {
-          const chunk = input.readBytes(Math.min(1024 * 1024, size - copied));
-          if (!chunk.length) throw new Error('directory-backup-read-failed');
-          output.writeBytes(chunk);
-          copied += chunk.length;
-          if (copied % (8 * 1024 * 1024) === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-        }
-      } finally { output.close(); }
-    } finally { input.close(); }
-    // Document providers expose the stored length via metadata. The legacy
-    // implementation uses InputStream.available(), which may only be a buffer.
-    const storedSize = new File(uri).size;
-    if (storedSize !== size) {
-      if (storedSize) throw new Error('directory-backup-verification-failed');
-      const info = await LegacyFileSystem.getInfoAsync(uri);
-      if (!info.exists || info.size !== size) throw new Error('directory-backup-verification-failed');
-    }
+    await copyArchive(source, target, size, progress);
+    await verifyCopy(source, target, size);
   } catch (error) {
-    await LegacyFileSystem.StorageAccessFramework.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+    // A stale tree URI may resolve to the parent. Only delete a confirmed file.
+    try { if (target.exists) target.delete(); } catch { /* Preserve the original error. */ }
     throw error;
   }
 
+  // A one-off export does not manage the user's other files.
+  if (maxBackups === Infinity) return { uri, size, retained: 1 };
   // Keep the file just written even if the provider returns no modification times.
   let retained = 1;
   try {
-    const files = await LegacyFileSystem.StorageAccessFramework.readDirectoryAsync(directoryUri);
-    const older = files.flatMap((other) => {
-      if (other === uri) return [];
-      const name = decodeURIComponent(other).split('/').at(-1) ?? '';
+    const older = directory.list().flatMap(file => {
+      if (!(file instanceof File) || decodeURIComponent(file.uri) === decodeURIComponent(uri)) return [];
+      const name = decodeURIComponent(file.uri).split('/').at(-1) ?? '';
       const match = /^拾时(?:自动)?备份-(\d{8}-\d{6})\.zip$/.exec(name);
-      return match ? [{ uri: other, stamp: match[1] }] : [];
+      return match ? [{ file, stamp: match[1] }] : [];
     }).sort((a, b) => b.stamp.localeCompare(a.stamp));
     retained += older.length;
     for (const item of older.slice(Math.max(0, maxBackups - 1))) {
-      await LegacyFileSystem.StorageAccessFramework.deleteAsync(item.uri, { idempotent: true });
-      retained--;
+      if (item.file.exists) { item.file.delete(); retained--; }
     }
   } catch { /* Directory listing and retention are best effort after verification. */ }
   return { uri, size, retained };

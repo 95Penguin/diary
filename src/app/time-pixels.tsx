@@ -147,7 +147,9 @@ export default function TimePixelsScreen() {
   const activeCategoryOrder = useMemo(() => new Map(activeCategories.map((item, index) => [item.id, index])), [activeCategories]);
   const distribution = useMemo(() => built ? pixelDistribution(activeCategories, built.totals, built.elapsedDays) : [], [activeCategories, built]);
   const focusedCategory = distribution.find(item => item.id === focusedCategoryId) ?? null;
-  const calendar = settings?.unit === 'day' && !!frame && frame.range.start.slice(0, 7) === frame.range.end.slice(0, 7);
+  const dayCount = built?.groups.length ?? 0;
+  const calendar = settings?.unit === 'day' && !!frame && dayCount <= 31;
+  const short = calendar && dayCount <= 7;
   const columns = settings?.unit === 'day' ? calendar ? 7 : 16 : settings?.unit === 'month' && width >= 340 ? 6 : 4;
   const sections = useMemo(() => pixelGridRows(built?.groups ?? [], settings?.unit ?? 'day', columns, calendar),
     [built?.groups, columns, settings?.unit, calendar]);
@@ -396,9 +398,9 @@ export default function TimePixelsScreen() {
     <PeriodTabs options={[{ value: 'location', label: '地点' }, { value: 'stage', label: '人生阶段' }]}
       selected={settings.colorMode} onSelect={changeLayer} />
     <View style={styles.controlsRow}>
-      <Pressable accessibilityLabel={`查看范围，${selectedLabel}`} onPress={openRangePicker} style={[styles.rangeButton, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} adjustsFontSizeToFit style={[styles.rangeButtonText, { color: readingTheme.accent }]}>{selectedLabel}</Text><View style={styles.chevron} /></Pressable>
+      <Pressable accessibilityLabel={`查看范围，${selectedLabel}`} onPress={openRangePicker} accessibilityRole="button" style={styles.rangeButton}><Text numberOfLines={1} adjustsFontSizeToFit style={[styles.rangeButtonText, { color: readingTheme.accent }]}>{selectedLabel}</Text><View style={[styles.chevron, { borderColor: readingTheme.accent }]} /></Pressable>
       <View style={{ flex: 1.2 }}>
-        <PeriodTabs options={[{ value: 'year', label: '年' }, { value: 'month', label: '月' }, { value: 'day', label: '天' }]}
+        <PeriodTabs compact options={[{ value: 'year', label: '年' }, { value: 'month', label: '月' }, { value: 'day', label: '天' }]}
           selected={settings.unit} onSelect={changeUnit} />
       </View>
     </View>
@@ -439,16 +441,16 @@ export default function TimePixelsScreen() {
       scrollEventThrottle={16}
       stickySectionHeadersEnabled
       renderSectionHeader={({ section }) => <View><View style={[styles.yearHeader, { backgroundColor: readingTheme.surface, borderBottomColor: readingTheme.border }]}>
-        {!frame && settings.rangeMode === 'year' ? <View style={styles.yearNavigation}><Pressable accessibilityLabel="上一年" disabled={saving || settings.selectedYear === EARLIEST_TIME_PIXEL_YEAR} onPress={() => void changeYear(-1)} style={[styles.yearArrow, (saving || settings.selectedYear === EARLIEST_TIME_PIXEL_YEAR) && styles.disabledText]}><Text style={[styles.returnText, { color: readingTheme.accent }]}>‹</Text></Pressable><Pressable accessibilityLabel="选择查看年份" onPress={openRangePicker}><Text style={[styles.yearTitle, { color: readingTheme.text }]}>{settings.selectedYear}年</Text></Pressable><Pressable accessibilityLabel="下一年" disabled={saving || settings.selectedYear === currentYear} onPress={() => void changeYear(1)} style={[styles.yearArrow, (saving || settings.selectedYear === currentYear) && styles.disabledText]}><Text style={[styles.returnText, { color: readingTheme.accent }]}>›</Text></Pressable></View> : <Text accessibilityRole="header" style={[styles.yearTitle, { color: readingTheme.text }]}>{calendar ? selectedLabel : section.title}</Text>}
-        {!frame && section.year !== null && settings.rangeMode === 'all' ? <Pressable accessibilityLabel={`单独查看${section.year}年`} onPress={() => pushFrame({ start: section.data[0][0].startDate, end: section.data.at(-1)!.at(-1)!.endDate }, settings.unit === 'day' ? 'day' : 'month')} style={styles.yearAction}><Text style={[styles.returnText, { color: readingTheme.accent }]}>单独查看 ›</Text></Pressable> : <Text style={[styles.axisText, { color: readingTheme.secondary }]}>每格一{unitLabel(settings.unit)}</Text>}
+        {!frame && settings.rangeMode === 'year' ? <View style={styles.yearNavigation}><Pressable accessibilityLabel="上一年" disabled={saving || settings.selectedYear === EARLIEST_TIME_PIXEL_YEAR} onPress={() => void changeYear(-1)} style={[styles.yearArrow, (saving || settings.selectedYear === EARLIEST_TIME_PIXEL_YEAR) && styles.disabledText]}><Text style={[styles.returnText, { color: readingTheme.accent }]}>‹</Text></Pressable><Pressable accessibilityLabel="选择查看年份" onPress={openRangePicker}><Text style={[styles.yearTitle, { color: readingTheme.text }]}>{settings.selectedYear}年</Text></Pressable><Pressable accessibilityLabel="下一年" disabled={saving || settings.selectedYear === currentYear} onPress={() => void changeYear(1)} style={[styles.yearArrow, (saving || settings.selectedYear === currentYear) && styles.disabledText]}><Text style={[styles.returnText, { color: readingTheme.accent }]}>›</Text></Pressable></View> : <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit style={[styles.yearTitle, { color: readingTheme.text, flexShrink: 1 }]}>{short ? section.title : calendar && selectedLabel !== '指定时段' ? selectedLabel : section.title}</Text>}
+        {!frame && section.year !== null && settings.rangeMode === 'all' ? <Pressable accessibilityLabel={`单独查看${section.year}年`} onPress={() => pushFrame({ start: section.data[0][0].startDate, end: section.data.at(-1)!.at(-1)!.endDate }, settings.unit === 'day' ? 'day' : 'month')} style={styles.yearAction}><Text style={[styles.returnText, { color: readingTheme.accent }]}>单独查看 ›</Text></Pressable> : short ? null : <Text style={[styles.axisText, { color: readingTheme.secondary }]}>每格一{unitLabel(settings.unit)}</Text>}
       </View>
         {calendar && <View style={[styles.weekdays, { backgroundColor: readingTheme.surface }]}>
-          {Array.from('一二三四五六日', label => <Text key={label} style={[styles.weekday, { color: readingTheme.secondary }]}>{label}</Text>)}
+          {Array.from('一二三四五六日', (_, i) => <Text key={i} style={[styles.weekday, { color: readingTheme.secondary }]}>{'一二三四五六日'[(i + (short ? (new Date(interval.start + 'T12:00:00').getDay() + 6) % 7 : 0)) % 7]}</Text>)}
         </View>}
       </View>}
       keyExtractor={(row) => row[0]?.key ?? 'empty'}
-      renderItem={({ item: row }) => <View {...yearSwipeHandlers}>
-        <PixelRow row={row} unit={settings.unit} calendar={calendar} rangeStart={built.bounds.start} columns={columns} today={today}
+      renderItem={({ item: row, index, section }) => <View {...yearSwipeHandlers}>
+        <PixelRow row={row} short={short} last={index === section.data.length - 1} unit={settings.unit} calendar={calendar} rangeStart={built.bounds.start} columns={columns} today={today}
           categories={categoryById} order={activeCategoryOrder} focus={focusedCategory?.id}
           onMonth={showMonth} onSelect={group => setDetailKey(group.key)} />
       </View>}
@@ -465,7 +467,7 @@ export default function TimePixelsScreen() {
     <CenteredPanel resetKey={`range-${rangeVisible}`} visible={rangeVisible} onClose={() => { if (!saving) setRangeVisible(false); }} backgroundColor={readingTheme.background} closeColor={readingTheme.secondary} contentContainerStyle={styles.rangeDialogContent}>
       <Text style={[styles.sheetTitle, { color: readingTheme.text }]}>查看范围</Text>
       <View accessibilityRole="radiogroup" style={[styles.rangeModeSwitch, { backgroundColor: readingTheme.surface }]}>
-        {(['year', 'all'] as const).map((mode) => <Pressable key={mode} accessibilityRole="radio" accessibilityState={{ checked: rangeModeDraft === mode }} disabled={saving} onPress={() => setRangeModeDraft(mode)} style={[styles.rangeModeChoice, rangeModeDraft === mode && styles.rangeModeChoiceActive]}><Text style={[styles.rangeModeChoiceText, rangeModeDraft === mode && styles.rangeModeChoiceTextActive]}>{mode === 'year' ? '一年' : '多年'}</Text></Pressable>)}
+        {(['year', 'all'] as const).map((mode) => <Pressable key={mode} accessibilityRole="radio" accessibilityState={{ checked: rangeModeDraft === mode }} disabled={saving} onPress={() => setRangeModeDraft(mode)} style={[styles.rangeModeChoice, rangeModeDraft === mode && styles.rangeModeChoiceActive]}><Text style={[styles.rangeModeChoiceText, {color: readingTheme.secondary}, rangeModeDraft === mode && styles.rangeModeChoiceTextActive]}>{mode === 'year' ? '一年' : '多年'}</Text></Pressable>)}
       </View>
       <View pointerEvents={saving ? 'none' : 'auto'}>
         {rangeModeDraft === 'year' ? <YearWheelPicker key={`single-${rangeVisible}`} value={rangeYearDraft} onChange={setRangeYearDraft} minimumYear={EARLIEST_TIME_PIXEL_YEAR} maximumYear={currentYear} surfaceColor={readingTheme.surface} /> : <View style={styles.rangeWheels}>
@@ -479,7 +481,13 @@ export default function TimePixelsScreen() {
 
     <CenteredPanel resetKey={editor ? (confirmation ? 'confirm' : 'form') : deleteCandidate ? 'delete' : `detail-${detail?.key ?? ''}`} visible={isFocused && Boolean(detail || editor || deleteCandidate)} onClose={closePanel} backgroundColor={readingTheme.background} closeColor={readingTheme.secondary} contentContainerStyle={styles.dialogContent}>
       <View pointerEvents={saving ? 'none' : 'auto'}>
-      {editor && confirmation ? <View><Text style={[styles.sheetTitle, { color: readingTheme.text }]}>确认修改这些日子？</Text><Text style={[styles.confirmationCopy, { color: readingTheme.text }]}>{confirmation.message}</Text><PrimaryButton disabled={saving} onPress={() => void saveRange(confirmation.signature)} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在保存…' : '确认修改'}</ButtonLabel></PrimaryButton><Pressable disabled={saving} onPress={() => setConfirmation(null)} style={styles.sheetCancel}><Text style={[styles.sheetCancelText, { color: readingTheme.secondary }]}>返回修改，不保存</Text></Pressable></View> : editor ? <><Text style={[styles.sheetTitle, styles.formSheetTitle, { color: readingTheme.text }]}>{editor.range ? `编辑${kindLabel(editor.kind)}` : editor.kind === 'location' ? '记录所在地点' : '添加人生阶段'}</Text>{editorNotice ? <InlineNoticeCard notice={editorNotice} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /> : null}<Text style={[styles.formLabel, styles.firstFormLabel, { color: readingTheme.secondary }]}>{kindLabel(editor.kind)}</Text><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>{snapshot.categories.filter((item) => item.kind === editor.kind).map((category) => <CompactPillButton key={category.id} onPress={() => setEditorCategoryId(category.id)} style={[styles.categoryChoice, { backgroundColor: editorCategoryId === category.id ? readingTheme.accentSoft : readingTheme.surface }]}><View style={[styles.swatch, { backgroundColor: categoryColor(category.colorToken) }]} /><Text style={[styles.categoryChoiceText, { color: editorCategoryId === category.id ? readingTheme.accent : readingTheme.text }]}>{category.name}</Text></CompactPillButton>)}<CompactPillButton onPress={() => setEditorCategoryId('new')} style={[styles.categoryChoice, { backgroundColor: editorCategoryId === 'new' ? readingTheme.accentSoft : readingTheme.surface }]}><Text style={[styles.newChoiceText, { color: readingTheme.accent }]}>＋ 新建</Text></CompactPillButton></ScrollView>{editorCategoryId === 'new' ? <><Text style={[styles.formLabel, { color: readingTheme.secondary }]}>名称</Text><TextInput value={editorName} onChangeText={setEditorName} maxLength={30} placeholder={editor.kind === 'location' ? '例如：老家、学校宿舍、上海' : '例如：上小学、上大学、工作'} placeholderTextColor={readingTheme.secondary} style={[styles.input, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><TimePixelColorPicker key={`${editor.kind}-${editor.range?.id ?? "new"}`} collapsible value={editorColor} onChange={setEditorColor} categories={snapshot.categories} kind={editor.kind} name={editorName} /></> : null}<View accessibilityRole="radiogroup" style={[styles.rangeModeSwitch, styles.recordMode, { backgroundColor: readingTheme.surface }]}>{(['day', 'range'] as const).map((mode) => <Pressable key={mode} accessibilityRole="radio" accessibilityState={{ checked: editorDateMode === mode }} onPress={() => { setEditorDateMode(mode); if (mode === 'day') setEditorEnd(editorStart); }} style={[styles.rangeModeChoice, editorDateMode === mode && styles.rangeModeChoiceActive]}><Text style={[styles.rangeModeChoiceText, editorDateMode === mode && styles.rangeModeChoiceTextActive]}>{mode === 'day' ? '一天' : '一段时间'}</Text></Pressable>)}</View><View style={styles.dateRow}><DateField label={editorDateMode === 'day' ? '日期' : '开始日期'} value={editorStart} onChange={(date) => { setEditorStart(date); if (editorDateMode === 'day' || date > editorEnd) setEditorEnd(date); }} minimumDate={EARLIEST_TIME_PIXEL_DATE} maximumDate={today} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} />{editorDateMode === 'range' ? <DateField label="结束日期" value={editorEnd} onChange={setEditorEnd} minimumDate={isTimePixelDate(editorStart) ? editorStart : EARLIEST_TIME_PIXEL_DATE} maximumDate={today} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /> : null}</View><Text style={[styles.formLabel, { color: readingTheme.secondary }]}>备注（选填）</Text><TextInput multiline value={editorNote} onChangeText={setEditorNote} maxLength={160} placeholder={editorDateMode === 'day' ? '写下这一天发生的事' : '写下这段时间发生的事'} placeholderTextColor={readingTheme.secondary} textAlignVertical="top" style={[styles.input, styles.noteInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><Text style={[styles.overwriteHint, { color: readingTheme.secondary }]}>{'同类记录发生重叠时，新记录会替换重叠日期；另一条时间层不受影响。'}</Text><PrimaryButton disabled={saving} onPress={() => void saveRange()} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在保存…' : editor.range ? '保存修改' : '保存'}</ButtonLabel></PrimaryButton></> : deleteCandidate ? <View><Text style={[styles.sheetTitle, { color: readingTheme.text }]}>删除这段记录？</Text><Text style={[styles.confirmationCopy, { color: readingTheme.text }]}>{categoryById.get(deleteCandidate.categoryId)?.name ?? kindLabel(deleteCandidate.kind)}{`\n${formatRange(deleteCandidate.startDate, deleteCandidate.endDate)}`}</Text>{deleteNotice ? <Text accessibilityRole="alert" style={[styles.inlineError, { color: readingTheme.danger }]}>{deleteNotice}</Text> : null}<PrimaryButton disabled={saving} onPress={() => void removeRange()} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在删除…' : '确认删除'}</ButtonLabel></PrimaryButton><Pressable disabled={saving} onPress={() => { setDeleteCandidate(null); setDeleteNotice(null); }} style={styles.sheetCancel}><Text style={[styles.sheetCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable></View> : detail ?
+      {editor && confirmation ? <View><Text style={[styles.sheetTitle, { color: readingTheme.text }]}>确认修改这些日子？</Text><Text style={[styles.confirmationCopy, { color: readingTheme.text }]}>{confirmation.message}</Text><PrimaryButton disabled={saving} onPress={() => void saveRange(confirmation.signature)} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在保存…' : '确认修改'}</ButtonLabel></PrimaryButton><Pressable disabled={saving} onPress={() => setConfirmation(null)} style={styles.sheetCancel}><Text style={[styles.sheetCancelText, { color: readingTheme.secondary }]}>返回修改，不保存</Text></Pressable></View> : editor ? <><Text style={[styles.sheetTitle, styles.formSheetTitle, { color: readingTheme.text }]}>{editor.range ? `编辑${kindLabel(editor.kind)}` : editor.kind === 'location' ? '记录所在地点' : '添加人生阶段'}</Text>{editorNotice ? <InlineNoticeCard notice={editorNotice} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /> : null}<Text style={[styles.formLabel, styles.firstFormLabel, { color: readingTheme.secondary }]}>{kindLabel(editor.kind)}</Text>
+        <CategoryBar categories={snapshot.categories.filter(item => item.kind === editor.kind)}
+          selected={editorCategoryId} onSelect={setEditorCategoryId} />
+        {editorCategoryId === 'new' ? <><Text style={[styles.formLabel, { color: readingTheme.secondary }]}>名称</Text><TextInput value={editorName} onChangeText={setEditorName} maxLength={30} placeholder={editor.kind === 'location' ? '例如：老家、学校宿舍、上海' : '例如：上小学、上大学、工作'} placeholderTextColor={readingTheme.secondary} style={[styles.input, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><TimePixelColorPicker key={`${editor.kind}-${editor.range?.id ?? "new"}`} collapsible value={editorColor} onChange={setEditorColor} categories={snapshot.categories} kind={editor.kind} name={editorName} /></> : null}<View style={{ marginTop: spacing.sm }}>
+        <PeriodTabs compact options={[{ value: 'day', label: '单日' }, { value: 'range', label: '一段时间' }]}
+          selected={editorDateMode} onSelect={mode => { setEditorDateMode(mode); if (mode === 'day') setEditorEnd(editorStart); }} />
+      </View><View style={styles.dateRow}><DateField label={editorDateMode === 'day' ? '日期' : '开始日期'} value={editorStart} onChange={(date) => { setEditorStart(date); if (editorDateMode === 'day' || date > editorEnd) setEditorEnd(date); }} minimumDate={EARLIEST_TIME_PIXEL_DATE} maximumDate={today} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} />{editorDateMode === 'range' ? <DateField label="结束日期" value={editorEnd} onChange={setEditorEnd} minimumDate={isTimePixelDate(editorStart) ? editorStart : EARLIEST_TIME_PIXEL_DATE} maximumDate={today} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} /> : null}</View><Text style={[styles.formLabel, { color: readingTheme.secondary }]}>备注（选填）</Text><TextInput multiline value={editorNote} onChangeText={setEditorNote} maxLength={160} placeholder={editorDateMode === 'day' ? '写下这一天发生的事' : '写下这段时间发生的事'} placeholderTextColor={readingTheme.secondary} textAlignVertical="top" style={[styles.input, styles.noteInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} /><PrimaryButton disabled={saving} onPress={() => void saveRange()} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在保存…' : editor.range ? '保存修改' : '保存'}</ButtonLabel></PrimaryButton></> : deleteCandidate ? <View><Text style={[styles.sheetTitle, { color: readingTheme.text }]}>删除这段记录？</Text><Text style={[styles.confirmationCopy, { color: readingTheme.text }]}>{categoryById.get(deleteCandidate.categoryId)?.name ?? kindLabel(deleteCandidate.kind)}{`\n${formatRange(deleteCandidate.startDate, deleteCandidate.endDate)}`}</Text>{deleteNotice ? <Text accessibilityRole="alert" style={[styles.inlineError, { color: readingTheme.danger }]}>{deleteNotice}</Text> : null}<PrimaryButton disabled={saving} onPress={() => void removeRange()} style={styles.sheetPrimary}><ButtonLabel>{saving ? '正在删除…' : '确认删除'}</ButtonLabel></PrimaryButton><Pressable disabled={saving} onPress={() => { setDeleteCandidate(null); setDeleteNotice(null); }} style={styles.sheetCancel}><Text style={[styles.sheetCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable></View> : detail ?
         <PixelDetail group={detail} today={today} ranges={detailRanges} categories={categoryById}
           onCreate={openCreate} onEdit={openEdit} fromDay={singleDate === detail.key}
           onRemove={range => { setDeleteNotice(null); setDeleteCandidate(range); }}
@@ -509,13 +517,42 @@ function CenteredPanel({ visible, onClose, backgroundColor, closeColor, resetKey
   </Modal>;
 }
 
+function CategoryBar({ categories, selected, onSelect }: {
+  categories: TimePixelCategory[]; selected: string; onSelect: (id: string) => void;
+}) {
+  const { readingTheme: theme } = useAppPreferences();
+  // Start with the active category in view, but keep the order stable while choosing.
+  const [initial] = useState(selected);
+  const first = categories.find(item => item.id === initial);
+  const ordered = first ? [first, ...categories.filter(item => item !== first)] : categories;
+  if (!ordered.length) return null;
+  return <View style={styles.categoryBar}>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+      contentContainerStyle={styles.categoryRow}>
+      {ordered.map(category => {
+        const active = selected === category.id;
+        return <CompactPillButton key={category.id} accessibilityState={{ selected: active }}
+          onPress={() => onSelect(category.id)} accessibilityLabel={category.name}
+          style={[styles.categoryChoice, { backgroundColor: active ? theme.accentSoft : theme.surface }]}>
+          <View style={[styles.swatch, { backgroundColor: categoryColor(category.colorToken) }]} />
+          <Text numberOfLines={1} style={[styles.categoryChoiceText, { color: active ? theme.accent : theme.text }]}>{category.name}</Text>
+        </CompactPillButton>;
+      })}
+    </ScrollView>
+    <CompactPillButton accessibilityState={{ selected: selected === 'new' }} onPress={() => onSelect('new')}
+      style={[styles.categoryChoice, { backgroundColor: selected === 'new' ? theme.accentSoft : theme.surface }]}>
+      <Text style={[styles.newChoiceText, { color: theme.accent }]}>＋ 新建</Text>
+    </CompactPillButton>
+  </View>;
+}
+
 function DateField({ label, value, onChange, minimumDate, maximumDate, backgroundColor, textColor, secondaryColor }: { label: string; value: string; onChange: (value: string) => void; minimumDate?: string; maximumDate?: string; backgroundColor: string; textColor: string; secondaryColor: string }) {
   const [visible, setVisible] = useState(false);
   function changed(event: DateTimePickerEvent, selected?: Date) {
     if (Platform.OS !== 'ios' || event.type === 'dismissed') setVisible(false);
     if (selected && event.type !== 'dismissed') onChange(dateKey(selected));
   }
-  return <View style={styles.dateField}>{label ? <Text style={[styles.formLabel, { color: secondaryColor }]}>{label}</Text> : null}{Platform.OS === 'web' ? <TextInput value={value} onChangeText={onChange} placeholder="YYYY-MM-DD" placeholderTextColor={secondaryColor} style={[styles.input, { backgroundColor, color: textColor }]} /> : <><Pressable onPress={() => setVisible(true)} style={[styles.dateButton, { backgroundColor }]}><Text style={[styles.dateButtonText, { color: textColor }]}>{formatDate(value)}</Text><Text style={styles.dateButtonAction}>选择</Text></Pressable>{visible ? <DateTimePicker value={new Date(`${value}T12:00:00`)} mode="date" minimumDate={minimumDate ? new Date(`${minimumDate}T12:00:00`) : undefined} maximumDate={maximumDate ? new Date(`${maximumDate}T12:00:00`) : undefined} onChange={changed} /> : null}</>}</View>;
+  return <View style={styles.dateField}>{label ? <Text style={[styles.formLabel, { color: secondaryColor }]}>{label}</Text> : null}{Platform.OS === 'web' ? <TextInput value={value} onChangeText={onChange} placeholder="YYYY-MM-DD" placeholderTextColor={secondaryColor} style={[styles.input, { backgroundColor, color: textColor }]} /> : <><Pressable onPress={() => setVisible(true)} style={[styles.dateButton, { backgroundColor }]}><Text style={[styles.dateButtonText, { color: textColor }]} numberOfLines={1} adjustsFontSizeToFit>{value.replace(/-/g, '/')}</Text><Text style={[styles.dateButtonAction, {color: secondaryColor}]}>›</Text></Pressable>{visible ? <DateTimePicker value={new Date(`${value}T12:00:00`)} mode="date" minimumDate={minimumDate ? new Date(`${minimumDate}T12:00:00`) : undefined} maximumDate={maximumDate ? new Date(`${maximumDate}T12:00:00`) : undefined} onChange={changed} /> : null}</>}</View>;
 }
 
 function YearWheelPicker({ value, onChange, minimumYear, maximumYear, surfaceColor, includePresent = false }: { includePresent?: boolean; value: number; onChange: (year: number) => void; minimumYear: number; maximumYear: number; surfaceColor: string }) {
@@ -552,15 +589,14 @@ const styles = StyleSheet.create({
   wheelCaption: { fontSize: 11, textAlign: 'center', marginBottom: spacing.sm },
   yearNavigation: { flexDirection: 'row', alignItems: 'center' },
   yearArrow: { minWidth: 32, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
-  recordMode: { marginTop: spacing.md, marginBottom: 0 },
   confirmationCopy: { fontSize: 12, lineHeight: 22 },
   pageNotice: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginHorizontal: spacing.md, marginTop: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radii.md },
-  pageNoticeText: { flex: 1, fontSize: 10, lineHeight: 16 },
-  pageNoticeAction: { color: colors.primary, fontSize: 10, fontWeight: '700' },
+  pageNoticeText: { flex: 1, fontSize: 12, lineHeight: 16 },
+  pageNoticeAction: { color: colors.primary, fontSize: 12, fontWeight: '700' },
   inlineNotice: { marginBottom: spacing.md, padding: spacing.md, borderRadius: radii.md },
   inlineNoticeTitle: { fontSize: 11, fontWeight: '700' },
-  inlineNoticeMessage: { marginTop: 3, fontSize: 10, lineHeight: 16 },
-  inlineError: { marginTop: spacing.md, color: colors.danger, fontSize: 10, lineHeight: 16, textAlign: 'center' },
+  inlineNoticeMessage: { marginTop: 3, fontSize: 12, lineHeight: 16 },
+  inlineError: { marginTop: spacing.md, color: colors.danger, fontSize: 12, lineHeight: 16, textAlign: 'center' },
   dialogKeyboard: { flex: 1 },
   dialogOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, backgroundColor: colors.overlay },
   dialogCard: { width: '100%', maxWidth: 440, overflow: 'hidden', borderRadius: radii.lg, elevation: 14, shadowColor: '#000000', shadowOpacity: 0.18, shadowRadius: 18, shadowOffset: { width: 0, height: 6 } },
@@ -574,9 +610,9 @@ const styles = StyleSheet.create({
   safe: { flex: 1 },
   failureText: { fontSize: 11, lineHeight: 18, textAlign: 'center' },
   list: { maxWidth: 720, width: '100%', alignSelf: 'center', paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: 44 },
-  controlsRow: { marginVertical: spacing.sm, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
-  rangeButton: { minHeight: 44, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.pill },
-  rangeButtonText: { flexShrink: 1, color: colors.primary, fontSize: 11, fontWeight: '700' },
+  controlsRow: { marginTop: 2, marginBottom: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
+  rangeButton: { minHeight: 44, flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingLeft: spacing.xs },
+  rangeButtonText: { flexShrink: 1, color: colors.primary, fontSize: 13, fontWeight: '700' },
   chevron: { width: 6, height: 6, marginTop: -3, marginRight: 2, borderRightWidth: 1.5, borderBottomWidth: 1.5, borderColor: colors.primary, transform: [{ rotate: '45deg' }] },
   swatch: { width: 9, height: 9, borderRadius: 3 },
   axisText: { fontSize: 11 },
@@ -584,31 +620,31 @@ const styles = StyleSheet.create({
   legendText: { fontSize: 11 },
   addButton: { marginTop: spacing.lg },
   emptyPixels: { padding: spacing.xl },
-  sheetTitle: { marginBottom: spacing.lg, fontFamily: fonts.serif, fontSize: 18, fontWeight: '600', textAlign: 'center' },
+  sheetTitle: { marginBottom: spacing.lg, fontFamily: fonts.serif, fontSize: 17, fontWeight: '600', textAlign: 'center' },
   formSheetTitle: { marginBottom: spacing.xs },
   firstFormLabel: { marginTop: 0 },
   rangeDialogContent: { paddingHorizontal: spacing.xl, paddingTop: spacing.xxl, paddingBottom: spacing.xl },
   rangeModeSwitch: { flexDirection: 'row', padding: 3, borderRadius: radii.md, marginBottom: spacing.lg },
-  rangeModeChoice: { flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: radii.sm },
+  rangeModeChoice: { flex: 1, minHeight: 30, alignItems: 'center', justifyContent: 'center', borderRadius: radii.sm },
   rangeModeChoiceActive: { backgroundColor: colors.primary },
-  rangeModeChoiceText: { color: colors.textSecondary, fontSize: 11 },
+  rangeModeChoiceText: { color: colors.textSecondary, fontSize: 12 },
   rangeModeChoiceTextActive: { color: '#FFFFFF', fontWeight: '700' },
   yearWheel: { height: YEAR_WHEEL_ITEM_HEIGHT * 5, overflow: 'hidden', borderRadius: radii.md },
   yearWheelSelection: { position: 'absolute', zIndex: 0, top: YEAR_WHEEL_ITEM_HEIGHT * 2, left: spacing.sm, right: spacing.sm, height: YEAR_WHEEL_ITEM_HEIGHT, borderRadius: radii.md, backgroundColor: colors.primarySoft },
   rangeApply: { marginTop: spacing.lg },
-  formLabel: { marginTop: spacing.md, marginBottom: spacing.sm, fontSize: 10 },
+  formLabel: { marginTop: spacing.md, marginBottom: spacing.sm, fontSize: 12 },
+  categoryBar: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   categoryRow: { minHeight: buttonMetrics.minimumTouchTarget, alignItems: 'center', gap: spacing.xs },
-  categoryChoice: { gap: 6 },
-  categoryChoiceText: { fontSize: 10 },
-  newChoiceText: { color: colors.primary, fontSize: 10, fontWeight: '700' },
+  categoryChoice: { gap: spacing.xs, paddingHorizontal: spacing.sm },
+  categoryChoiceText: { maxWidth: 132, fontSize: 12 },
+  newChoiceText: { color: colors.primary, fontSize: 12, fontWeight: '700' },
   input: { minHeight: 46, paddingHorizontal: spacing.md, borderRadius: radii.md, fontSize: 13 },
   noteInput: { minHeight: 92, paddingTop: spacing.md },
   dateRow: { flexDirection: 'row', gap: spacing.md },
   dateField: { flex: 1 },
-  dateButton: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.md },
-  dateButtonText: { fontSize: 11 },
-  dateButtonAction: { color: colors.primary, fontSize: 9, fontWeight: '700' },
-  overwriteHint: { marginTop: spacing.md, fontSize: 9, lineHeight: 15 },
+  dateButton: { minHeight: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.md },
+  dateButtonText: { fontSize: 13, flexShrink: 1 },
+  dateButtonAction: { color: colors.primary, fontSize: 17, fontWeight: '700' },
   sheetPrimary: { marginTop: spacing.xl },
   sheetCancel: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: spacing.sm },
   sheetCancelText: { fontSize: 11 },
@@ -617,6 +653,6 @@ const styles = StyleSheet.create({
   managerRow: { minHeight: 52, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth },
   managerSwatch: { width: 18, height: 18, borderRadius: 6 },
   managerName: { flex: 1, marginLeft: spacing.md, fontSize: 12 },
-  managerAction: { fontSize: 10 },
-  managerEmpty: { paddingVertical: spacing.md, fontSize: 10 },
+  managerAction: { fontSize: 12 },
+  managerEmpty: { paddingVertical: spacing.md, fontSize: 12 },
 });

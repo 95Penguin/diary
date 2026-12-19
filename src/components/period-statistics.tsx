@@ -15,7 +15,7 @@ import type { PeriodDays } from '@/database/period-days';
 import type { StatisticsOverview, StatisticsTrendItem } from '@/database/statistics-repository';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { radii, spacing } from '@/theme/tokens';
-import { formatTime } from '@/utils/date';
+import { formatNightTime } from '@/utils/date';
 import { localDateKey } from '@/utils/entry-time-range';
 import { monthDay, rangeDays, reviewDays } from '@/utils/summary-period';
 
@@ -33,7 +33,7 @@ function DayDetail({ day, days }: { day: StatisticsTrendItem; days: PeriodDays }
   const items = [
     day.followUps > 0 && day.followUps + ' 条后续',
     day.media > 0 && day.media + ' 个媒体',
-    bedtime && '当晚入睡 ' + formatTime(bedtime),
+    bedtime && '当晚入睡 ' + formatNightTime(day.key, bedtime),
   ].filter(Boolean);
   return <View style={[styles.detail, { borderTopColor: theme.border }]}>
     <View style={[styles.row, styles.dayHeader]} accessibilityLiveRegion="polite">
@@ -72,10 +72,12 @@ function PeriodSleep({ days, week, last }: { days: PeriodDays; week: boolean; la
     {open && <BottomSheet visible onClose={() => setOpen(false)} scrollable
       backgroundColor={theme.background} contentHeight={68 + days.sleep.count * 44} contentContainerStyle={styles.sheet}>
       <SectionTitle first>这一周的睡眠</SectionTitle>
-      {Array.from(days.bedtimes, ([date, time]) => <View key={date} style={[styles.row, styles.night, { borderTopColor: theme.border }]}>
+      {Array.from(days.bedtimes, ([date, time]) => <Pressable key={date} accessibilityRole="button"
+        onPress={() => { setOpen(false); router.push(dayRoute(date)); }}
+        style={[styles.row, styles.night, { borderTopColor: theme.border }]}>
         <Text style={[styles.day, { color: theme.text }]}>{monthDay(date)}夜</Text>
-        <Text style={[styles.day, { color: theme.accent }]}>{formatTime(time)}</Text>
-      </View>)}
+        <Text style={[styles.day, { color: theme.accent }]}>{formatNightTime(date, time)} ›</Text>
+      </Pressable>)}
     </BottomSheet>}
   </View>;
 }
@@ -128,7 +130,7 @@ const styles = StyleSheet.create({
   card: { paddingHorizontal: spacing.md, borderRadius: radii.lg },
   replies: { padding: spacing.lg },
   chartHeading: { marginTop: spacing.xl, flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.sm, justifyContent: 'space-between' },
-  hint: { fontSize: 10, lineHeight: 18, marginBottom: spacing.sm },
+  hint: { fontSize: 11, lineHeight: 18, marginBottom: spacing.sm },
   detail: { borderTopWidth: StyleSheet.hairlineWidth, marginHorizontal: spacing.xs },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', columnGap: spacing.sm, minHeight: 44 },
   dayHeader: { flexWrap: 'nowrap' },

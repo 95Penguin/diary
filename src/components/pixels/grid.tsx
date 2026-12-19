@@ -3,13 +3,15 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { TimePixelCategory, TimePixelUnit } from '@/database/time-pixel-repository';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { radii, spacing } from '@/theme/tokens';
-import { timePixelColor, timePixelTextColor } from '@/utils/time-pixel-colors';
+import { noteMarkerColor, timePixelColor, timePixelTextColor } from '@/utils/time-pixel-colors';
 import { labelForPixelGroup, type PixelGroup } from '@/utils/time-pixel-display';
 
 type Props = {
   row: PixelGroup[];
   unit: TimePixelUnit;
   calendar: boolean;
+  short: boolean;
+  last: boolean;
   columns: number;
   today: string;
   rangeStart: string;
@@ -20,16 +22,16 @@ type Props = {
   onSelect: (group: PixelGroup) => void;
 };
 
-export function PixelRow({ row, unit, calendar, columns, today, rangeStart, categories, order, focus, onMonth, onSelect }: Props) {
+export function PixelRow({ row, unit, calendar, short, last, columns, today, rangeStart, categories, order, focus, onMonth, onSelect }: Props) {
   const { readingTheme: theme } = useAppPreferences();
   const first = row[0].startDate;
   const daily = unit === 'day';
-  const leading = calendar ? (new Date(first + 'T12:00:00').getDay() + 6) % 7 : 0;
+  const leading = calendar && !short ? (new Date(first + 'T12:00:00').getDay() + 6) % 7 : 0;
   const number = Number(first.slice(8));
   const month = first.slice(0, 7);
   const start = number === 1 || first === rangeStart;
   const gap = daily && !calendar ? 3 : 6;
-  return <View style={[styles.row, { backgroundColor: theme.surface, gap }, start && daily && !calendar && styles.start]}>
+  return <View style={[styles.row, { backgroundColor: theme.surface, gap }, last && styles.last, start && daily && !calendar && styles.start]}>
     {daily && !calendar && start && <Pressable disabled={month > today.slice(0, 7)} accessibilityRole="button"
       accessibilityLabel={'展开' + month + '月'} hitSlop={{ top: 5, bottom: 12 }} onPress={() => onMonth(month)} style={styles.month}>
       <Text adjustsFontSizeToFit numberOfLines={1} style={[styles.monthText, { color: theme.accent }]}>
@@ -61,7 +63,7 @@ export function PixelRow({ row, unit, calendar, columns, today, rangeStart, cate
         {!!label && <Text adjustsFontSizeToFit numberOfLines={1} maxFontSizeMultiplier={1.4}
           style={[styles.label, { color: daily && category ? timePixelTextColor(category.colorToken) : future ? theme.secondary : theme.text },
             !daily && [styles.badge, { backgroundColor: theme.background }]]}>{label}</Text>}
-        {group.hasNote && <View style={[styles.note, { backgroundColor: daily && category ? timePixelTextColor(category.colorToken) : theme.text }]} />}
+        {(group.showNote ?? group.hasNote) && <View style={[styles.note, { backgroundColor: category ? noteMarkerColor(category.colorToken) : theme.secondary }]} />}
         {(current || future) && <View style={[StyleSheet.absoluteFill, { borderRadius: daily ? 3 : radii.sm,
           borderColor: current ? theme.accent : theme.border, borderWidth: current ? 1.5 : StyleSheet.hairlineWidth }]} />}
       </Pressable>;
@@ -73,7 +75,8 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', paddingHorizontal: spacing.md, paddingBottom: 3, alignItems: 'center' },
   start: { paddingTop: 4 },
   month: { width: 29, justifyContent: 'center' },
-  monthText: { fontSize: 11, fontWeight: '600' },
+  last: { paddingBottom: spacing.md, borderBottomLeftRadius: radii.lg, borderBottomRightRadius: radii.lg },
+  monthText: { fontSize: 12, fontWeight: '600' },
   spacer: { flex: 1 },
   cell: { flex: 1, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
   day: { aspectRatio: 1, borderRadius: 3 },
@@ -82,5 +85,5 @@ const styles = StyleSheet.create({
   segments: { flexDirection: 'row' },
   label: { fontSize: 12, fontWeight: '600' },
   badge: { fontSize: 11, paddingHorizontal: 3, borderRadius: 4, overflow: 'hidden' },
-  note: { position: 'absolute', right: 2, bottom: 2, width: 3, height: 3, borderRadius: 2 },
+  note: { position: 'absolute', right: 2, bottom: 2, width: 2.5, height: 2.5, borderRadius: 2 },
 });

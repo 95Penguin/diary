@@ -2,7 +2,9 @@ import { PageHeader } from '@/components/ui/page-header';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { BackHandler, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
-import * as ImagePicker from 'expo-image-picker';
+import { OccurrencePicker } from '@/components/occurrence-picker';
+import { usePreventRemove } from 'expo-router/react-navigation';
+import { useMediaTask } from '@/hooks/use-media-task';
 import { SymbolView } from 'expo-symbols';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -17,7 +19,7 @@ import { getPendingText, createEntryWithDetails, getDraft, getEntry, getSavedAdd
 import { useComposeSuggestions } from '@/hooks/use-compose-suggestions';
 import { listJournalTemplates } from '@/database/template-repository';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
-import { formatShortDateTime, occurrenceTimeForDate, parseLocalDateTime, toLocalDateTimeInput } from '@/utils/date';
+import { formatShortDateTime, occurrenceTimeForDate } from '@/utils/date';
 import { deleteJournalImage, persistJournalImage } from '@/utils/image-storage';
 import { normalizeTag } from '@/utils/tags';
 import { useAppPreferences } from '@/preferences/app-preferences';
@@ -26,11 +28,7 @@ import { showAppDialog } from '@/components/app-dialog-host';
 import { DraggableMediaItem } from '@/components/draggable-media-item';
 import { MediaThumbnail, MediaViewer } from '@/components/media-view';
 import { JOURNAL_MOODS, JOURNAL_WEATHERS } from '@/domain/journal-metadata';
-import { getPickerMediaType, preparePickedMedia } from '@/utils/picker-media';
-import { createPersistentVideoThumbnail } from '@/utils/video-thumbnail-cache';
-import { createPersistentImageThumbnail } from '@/utils/image-thumbnail-cache';
-import { journalPickerOptions, pickedMediaMetadata, pickedMediaSizeLabel } from '@/utils/image-quality';
-import { prepareImagesForStorage } from '@/utils/image-processing';
+import { pickDraftMedia } from '@/utils/draft-media';
 import { LocationPickerModal } from '@/components/location-picker-modal';
 import { applyJournalTemplate, JOURNAL_TEMPLATES, type JournalTemplate } from '@/utils/journal-templates';
 import { recordAppError } from '@/utils/app-error-log';
@@ -49,7 +47,8 @@ export default function ComposeScreen() {
   const [initialOccurredAt] = useState(() => occurrenceTimeForDate(date ?? '', new Date()));
   const [content, setContent] = useState('');
   const [occurredAt, setOccurredAt] = useState(initialOccurredAt);
-  const [timeValue, setTimeValue] = useState(() => toLocalDateTimeInput(initialOccurredAt));
+  const media = useMediaTask();
+  usePreventRemove(media.busy, () => {});
   const [editingTime, setEditingTime] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -194,7 +193,7 @@ export default function ComposeScreen() {
           }
           if (!active) return;
           setOriginal(base);
-          setContent(next.content); setOccurredAt(next.occurredAt); setTimeValue(toLocalDateTimeInput(next.occurredAt));
+          setContent(next.content); setOccurredAt(next.occurredAt);
           setImages(next.images); setTags(next.tags); setMood(next.mood); setWeather(next.weather);
           setLocationName(next.locationName); setLatitude(next.latitude); setLongitude(next.longitude);
           setLocationCoordinateChanged(next.locationCoordinateChanged); setLocationAddress(next.locationAddress);
@@ -205,7 +204,7 @@ export default function ComposeScreen() {
       } else if (requestedDraftId) {
         const draft = await getDraft(db, requestedDraftId);
         if (draft && active) {
-          setContent(draft.content); setOccurredAt(draft.occurredAt); setTimeValue(toLocalDateTimeInput(draft.occurredAt)); setTags(draft.tags); setMood(draft.mood); setWeather(draft.weather);
+          setContent(draft.content); setOccurredAt(draft.occurredAt); setTags(draft.tags); setMood(draft.mood); setWeather(draft.weather);
           setLocationName(draft.locationName ?? ''); setLatitude(draft.latitude); setLongitude(draft.longitude);
           setImages(draft.images.map((image) => ({ ...image, id: 'draft-image', draftOwned: true })));
         } else if (active) {
@@ -215,7 +214,7 @@ export default function ComposeScreen() {
       } else {
         if (date && active) {
           const selectedOccurredAt = occurrenceTimeForDate(date);
-          setOccurredAt(selectedOccurredAt); setTimeValue(toLocalDateTimeInput(selectedOccurredAt));
+          setOccurredAt(selectedOccurredAt);
         }
       }
       if (active) { setLoaded(true); setTimeout(() => inputRef.current?.focus(), 200); }
@@ -228,24 +227,23 @@ export default function ComposeScreen() {
     return () => { active = false; };
   }, [date, db, id, requestedDraftId, setLatitude, setLongitude, setLocationAddress, setLocationCoordinateChanged, setLocationName]);
 
-  async function applyTime() {
-    const parsed = parseLocalDateTime(timeValue);
-    if (!parsed) { await showAppDialog({ title: '时间格式不正确', message: '请使用 YYYY-MM-DD HH:mm，例如 2026-07-19 14:36。' }); return; }
-    setOccurredAt(parsed); setEditingTime(false);
-  }
-
-  async function addImages(assets: ImagePicker.ImagePickerAsset[]) {
-    try {
-      const persisted = await Promise.all(assets.slice(0, 9 - images.length).map(async (asset) => {
-        const mediaType = getPickerMediaType(asset);
-        const uri = await persistJournalImage(asset.uri, asset.fileName);
-        await saveMediaMetadata(db, uri, pickedMediaMetadata(asset));
-        const thumbnailUri = mediaType === 'video' ? await createPersistentVideoThumbnail(uri) : await createPersistentImageThumbnail(uri);
-        return { id: 'draft-image', uri, width: asset.width, height: asset.height, draftOwned: true,
-          mediaType, pairedVideoUri: null, duration: asset.duration ?? null, thumbnailUri };
-      }));
-      setImages((current) => [...current, ...persisted.slice(0, 9 - current.length)]);
-    } catch { await showAppDialog({ title: '图片添加失败', message: '图片没有保存，请稍后重试。' }); }
+  async function addMedia(camera: boolean) {
+    if (saving || leaving.current) return;
+    await media.run(async () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      try {
+        const result = await pickDraftMedia(9 - images.length, preferences.imageSaveQuality, camera, message => setToast(message ?? ''));
+        if (!result) { setToast(''); return; }
+        for (const image of result.images) await saveMediaMetadata(db, image.uri, image.metadata);
+        setImages(current => [...current, ...result.images.map(({ uri, width, height, mediaType, thumbnailUri, pairedVideoUri, duration }) => ({
+          uri, width, height, mediaType, thumbnailUri, pairedVideoUri, duration, id: 'draft-image', draftOwned: true }))]);
+        showToast(result.message);
+      } catch (error) {
+        setToast('');
+        await showAppDialog({ title: '无法添加媒体', message: error instanceof Error && error.message === 'camera-denied'
+          ? '请在系统设置中允许拾时使用相机。' : '图片或视频处理失败，请重新选择。' });
+      }
+    });
   }
 
   function reorderImage(from: number, to: number) {
@@ -258,42 +256,8 @@ export default function ComposeScreen() {
     });
   }
 
-  async function chooseFromLibrary() {
-    try {
-      const remaining = 9 - images.length;
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images', 'videos'], allowsMultipleSelection: true, selectionLimit: remaining, ...journalPickerOptions(preferences.imageSaveQuality),
-      });
-      if (result.canceled) return;
-      const qualityPrepared = await prepareImagesForStorage(result.assets, preferences.imageSaveQuality, (message) => setToast(message ?? ''));
-      const prepared = await preparePickedMedia(qualityPrepared, (message) => setToast(message ?? ''));
-      if (!prepared) return;
-      showToast(pickedMediaSizeLabel(prepared, preferences.imageSaveQuality));
-      await addImages(prepared);
-    } catch {
-      setToast('');
-      await showAppDialog({ title: '无法添加媒体', message: '图片或视频处理失败，可能是文件格式暂不支持或文件已损坏。请换一个文件后重试。' });
-    }
-  }
-
-  async function openCamera() {
-    const permission = await ImagePicker.requestCameraPermissionsAsync();
-    if (!permission.granted) { await showAppDialog({ title: '无法使用相机', message: '请在系统设置中允许拾时使用相机。' }); return; }
-    try {
-      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images', 'videos'], videoMaxDuration: 60, ...journalPickerOptions(preferences.imageSaveQuality) });
-      if (result.canceled) return;
-      const qualityPrepared = await prepareImagesForStorage(result.assets, preferences.imageSaveQuality, (message) => setToast(message ?? ''));
-      const prepared = await preparePickedMedia(qualityPrepared, (message) => setToast(message ?? ''));
-      if (!prepared) return;
-      showToast(pickedMediaSizeLabel(prepared, preferences.imageSaveQuality));
-      await addImages(prepared);
-    } catch {
-      setToast('');
-      await showAppDialog({ title: '无法添加媒体', message: '拍摄的媒体处理失败，请重新拍摄后再试。' });
-    }
-  }
-
   async function openImageMenu() {
+    if (saving || media.running.current) return;
     if (images.length >= 9) { await showAppDialog({ title: '最多添加 9 张图片' }); return; }
     setImageMenuVisible(true);
   }
@@ -343,7 +307,7 @@ export default function ComposeScreen() {
   }
 
   async function save() {
-    if ((!content.trim() && !images.length) || saving || leaving.current) return;
+    if ((!content.trim() && !images.length) || saving || media.running.current || leaving.current || editingTime) return;
     leaving.current = true;
     setSaving(true);
     stopLocating();
@@ -432,11 +396,11 @@ export default function ComposeScreen() {
 
   async function retryDraft() {
     try { await recovery.flush(); }
-    catch { showToast('保存失败，点击重试'); }
+    catch { showToast('保存失败，请在下方重试'); }
   }
 
   async function cancel() {
-    if (saving || leaving.current) return;
+    if (saving || media.running.current || leaving.current) return;
     if (isEditing && hasChanges) { setExitConfirmationVisible(true); return; }
     leaving.current = true;
     try {
@@ -449,7 +413,8 @@ export default function ComposeScreen() {
   }
 
   const handleHardwareBack = useEffectEvent(() => {
-    if (exitConfirmationVisible) setExitConfirmationVisible(false);
+    if (editingTime) setEditingTime(false);
+    else if (exitConfirmationVisible) setExitConfirmationVisible(false);
     else void cancel();
   });
 
@@ -468,14 +433,11 @@ export default function ComposeScreen() {
     <KeyboardAvoidingView style={styles.keyboard} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <PageHeader title={isEditing ? '编辑' : quickMode ? (date ? '快速记录 · ' + date : '快速记录') : '记录此刻'}
         cancelLabel="取消编辑" onBack={() => void cancel()}
-        action={{ label: saving ? '保存中' : '保存', primary: true, disabled: !canSave || saving, onPress: () => void save() }} />
+        action={{ label: saving ? '保存中' : '保存', primary: true, disabled: !canSave || saving || media.busy || editingTime, onPress: () => void save() }} />
       {toast ? <View pointerEvents="none" style={styles.toast}><Text style={styles.toastText}>{toast}</Text></View> : null}
 
       <View style={[styles.fixedTools, quickMode && styles.quickHidden, { borderBottomColor: readingTheme.border }]}>
-        <View style={styles.editorTools}>{editingTime ? <View style={styles.timeEditor}>
-          <TextInput autoFocus value={timeValue} onChangeText={setTimeValue} placeholder="YYYY-MM-DD HH:mm" placeholderTextColor={readingTheme.secondary} style={[styles.timeInput, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} />
-          <Pressable onPress={applyTime}><Text style={[styles.apply, { color: readingTheme.accent }]}>确定</Text></Pressable>
-        </View> : <View style={styles.composeQuickTools}><Pressable onPress={() => setEditingTime(true)} style={[styles.timeChip, { backgroundColor: readingTheme.surface }]}><Text style={[styles.timeChipText, { color: readingTheme.accent }]}>发生于　{formatShortDateTime(occurredAt)}　›</Text></Pressable>{!isEditing ? <Pressable accessibilityLabel="选择日记模板" onPress={() => setTemplatePickerVisible(true)} style={[styles.templateButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.templateButtonText, { color: readingTheme.accent }]}>模板</Text></Pressable> : null}</View>}
+        <View style={styles.editorTools}><View style={styles.composeQuickTools}><Pressable accessibilityRole="button" accessibilityLabel={'修改发生时间，当前为' + formatShortDateTime(occurredAt)} disabled={!loaded || saving || media.busy} onPress={() => setEditingTime(true)} style={[styles.timeChip, { backgroundColor: readingTheme.surface }]}><Text style={[styles.timeChipText, { color: readingTheme.accent }]}>发生于　{formatShortDateTime(occurredAt)}　›</Text></Pressable>{!isEditing ? <Pressable accessibilityLabel="选择日记模板" onPress={() => setTemplatePickerVisible(true)} style={[styles.templateButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.templateButtonText, { color: readingTheme.accent }]}>模板</Text></Pressable> : null}</View>
           <View style={styles.historyActions}>
             <Pressable accessibilityLabel="撤销正文修改" disabled={!canUndo} hitSlop={8} onPress={undoContent} style={[styles.historyButton, { backgroundColor: readingTheme.surface }, !canUndo && styles.historyButtonDisabled]}><SymbolView name={{ ios: 'arrow.uturn.backward', android: 'undo', web: 'undo' }} size={16} tintColor={colors.primary} /></Pressable>
             <Pressable accessibilityLabel="恢复正文修改" disabled={!canRedo} hitSlop={8} onPress={redoContent} style={[styles.historyButton, { backgroundColor: readingTheme.surface }, !canRedo && styles.historyButtonDisabled]}><SymbolView name={{ ios: 'arrow.uturn.forward', android: 'redo', web: 'redo' }} size={16} tintColor={colors.primary} /></Pressable>
@@ -490,7 +452,7 @@ export default function ComposeScreen() {
             <DraggableMediaItem accessibilityLabel={`第 ${index + 1} 个媒体，轻点预览，长按拖动排序`} columns={4} count={images.length} index={index} itemStride={72} onMove={reorderImage} onPress={() => setPreviewIndex(index)} verticalStride={72}>
               <MediaThumbnail media={{ uri: image.uri, mediaType: image.mediaType ?? 'image', pairedVideoUri: image.pairedVideoUri ?? null, duration: image.duration ?? null, thumbnailUri: image.thumbnailUri ?? null }} allowRuntimeVideoPoster style={styles.imagePreview} />
             </DraggableMediaItem>
-            <Pressable accessibilityLabel="移除媒体" onPress={() => { setImages((current) => current.filter((_, itemIndex) => itemIndex !== index)); }} style={styles.removeImage}><Text style={styles.removeImageText}>×</Text></Pressable>
+            <Pressable accessibilityLabel="移除媒体" disabled={media.busy || saving} onPress={() => { setImages((current) => current.filter((_, itemIndex) => itemIndex !== index)); }} style={styles.removeImage}><Text style={styles.removeImageText}>×</Text></Pressable>
           </View>)}
           {images.length < 9 ? <Pressable accessibilityLabel="添加图片或视频" onPress={openImageMenu} style={[styles.addImage, { borderColor: readingTheme.border }]}><Text style={[styles.addImageIcon, { color: readingTheme.accent }]}>＋</Text></Pressable> : null}
         </View>
@@ -521,7 +483,9 @@ export default function ComposeScreen() {
           : <View />}<Text style={[styles.counter, { color: readingTheme.secondary }]}>{content.length}/10000</Text></View>
       </ScrollView>
     </KeyboardAvoidingView>
-    <AppDialog visible={imageMenuVisible} title="添加图片或视频" message="拍照会打开系统相机，可在相机中切换照片或视频模式。" onClose={() => setImageMenuVisible(false)} actions={[{ label: '相册', onPress: () => { setImageMenuVisible(false); void chooseFromLibrary(); } }, { label: '拍照', onPress: () => { setImageMenuVisible(false); void openCamera(); } }]} />
+    {editingTime && <OccurrencePicker iso={occurredAt} onClose={() => setEditingTime(false)}
+      onSelect={value => { setOccurredAt(value); setEditingTime(false); }} />}
+    <AppDialog visible={imageMenuVisible} title="添加图片或视频" message="拍照会打开系统相机，可在相机中切换照片或视频模式。" onClose={() => setImageMenuVisible(false)} actions={[{ label: '相册', onPress: () => { setImageMenuVisible(false); void addMedia(false); } }, { label: '拍照', onPress: () => { setImageMenuVisible(false); void addMedia(true); } }]} />
     <Modal visible={previewIndex !== null} transparent animationType="fade" onRequestClose={() => setPreviewIndex(null)}>
       <GestureHandlerRootView style={styles.previewOverlay}>
         {previewIndex !== null ? <PagerView initialPage={previewIndex} offscreenPageLimit={1} overdrag={false} style={styles.previewPager} onPageSelected={(event) => setPreviewIndex(event.nativeEvent.position)}>{images.map((image, index) => <View accessibilityLabel={`媒体 ${index + 1}，共 ${images.length} 个`} collapsable={false} key={image.uri} style={styles.previewPage}><MediaViewer media={{ ...image, mediaType: image.mediaType ?? 'image', pairedVideoUri: image.pairedVideoUri ?? null, duration: image.duration ?? null, thumbnailUri: image.thumbnailUri ?? null }} /></View>)}</PagerView> : null}
@@ -561,7 +525,6 @@ const styles = StyleSheet.create({
   timeChip: { minHeight: 28, justifyContent: 'center', paddingHorizontal: spacing.sm, borderRadius: radii.sm, backgroundColor: colors.primarySoft }, timeChipText: { color: colors.primary, fontSize: 10 },
   templateButton: { minWidth: 42, minHeight: 28, alignItems: 'center', justifyContent: 'center', borderRadius: radii.sm },
   templateButtonText: { color: colors.primary, fontSize: 11, fontWeight: '700' },
-  timeEditor: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md }, timeInput: { flex: 1, height: 42, paddingHorizontal: spacing.md, borderRadius: radii.md, backgroundColor: colors.surfaceMuted, color: colors.text }, apply: { color: colors.primary, fontWeight: '700' },
   historyActions: { flexDirection: 'row', alignItems: 'center', gap: 10 }, historyButton: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill }, historyButtonDisabled: { opacity: 0.28 },
   metaPanel: { marginTop: spacing.sm },
   metaToolbarScroll: { flexGrow: 0 }, metaToolbar: { alignItems: 'center', gap: spacing.xs }, metaButton: { minHeight: 28, maxWidth: 170, justifyContent: 'center', paddingHorizontal: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.surfaceMuted }, metaButtonActive: { backgroundColor: colors.primarySoft }, metaButtonText: { color: colors.textSecondary, fontSize: 10, fontWeight: '600' }, metaButtonTextActive: { color: colors.primary }, locationMetaText: { maxWidth: 145 }, metaEditor: { marginTop: 4, paddingHorizontal: spacing.xs, paddingVertical: 4, borderRadius: radii.md, backgroundColor: colors.surface }, metaEditorLabel: { marginBottom: 6, fontSize: 11 }, metaChoiceScroll: { flexGrow: 0 }, moods: { alignItems: 'center', gap: spacing.xs },

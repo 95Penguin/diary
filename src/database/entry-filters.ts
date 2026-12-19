@@ -1,6 +1,6 @@
 import { parseEntryDateRange, parseLocalDateKey } from '../utils/entry-time-range.ts';
 
-export type EntryFilterKind = 'none' | 'time' | 'location' | 'tag' | 'mood' | 'weather' | 'media' | 'favorite' | 'followUp';
+export type EntryFilterKind = 'none' | 'slot' | 'time' | 'location' | 'tag' | 'mood' | 'weather' | 'media' | 'favorite' | 'followUp';
 export type EntryListFilter = { kind: EntryFilterKind; value: string | null };
 export type EntryListFilters = Partial<Record<Exclude<EntryFilterKind, 'none'>, string | null>>;
 export type EntryPageCursor = { occurredAt: string; createdAt: string; id: string };
@@ -49,7 +49,12 @@ function startOfLocalDay(date: Date) {
 
 export function appendEntryFilter(where: string[], params: (string | number)[], filter?: EntryListFilter) {
   if (!filter?.value || filter.kind === 'none') return;
-  if (filter.kind === 'favorite') {
+  if (filter.kind === 'slot') {
+    if (!/^[0-3]$/.test(filter.value)) { where.push('0'); return; }
+    where.push("CAST(strftime('%H', e.occurred_at, 'localtime') AS INTEGER) BETWEEN ? AND ?");
+    const hour = Number(filter.value) * 6;
+    params.push(hour, hour + 5);
+  } else if (filter.kind === 'favorite') {
     where.push('e.favorited_at IS NOT NULL');
   } else if (filter.kind === 'followUp') {
     const exists = 'EXISTS (SELECT 1 FROM follow_ups f WHERE f.entry_id = e.id AND f.deleted_at IS NULL)';

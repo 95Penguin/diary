@@ -51,14 +51,14 @@ export function PixelDistribution({ items, elapsed, recorded, selected, onSelect
       <Text numberOfLines={1} style={[styles.title, { color: theme.text }]}>{highlighted?.name ?? '时间分布'}</Text>
       {highlighted ? <Pressable accessibilityRole="button" hitSlop={8} onPress={() => onSelect(null)}>
         <Text style={[styles.action, { color: theme.accent }]}>取消高亮</Text>
-      </Pressable> : <Pressable accessibilityRole="button" hitSlop={8} onPress={items.length ? () => setOpen(true) : onCreate}>
+      </Pressable> : items.length === 1 ? null : <Pressable accessibilityRole="button" hitSlop={8} onPress={items.length ? () => setOpen(true) : onCreate}>
         <Text style={[styles.action, { color: theme.accent }]}>{items.length ? '查看全部 ›' : '＋ 记录' + label}</Text>
       </Pressable>}
     </View>
-    <View style={styles.row}>
-      <Text style={[styles.total, { color: theme.accent }]}>{count}<Text style={styles.action}> 天</Text></Text>
+    <View style={[styles.row, styles.stats]}>
+      <Text style={[styles.total, { color: theme.accent }]}>{count}<Text style={styles.action}> 天{highlighted ? '' : '已标记'}</Text></Text>
       <View style={styles.copy}>
-        <Text style={[styles.small, { color: theme.secondary }]}>已过 {elapsed} 天 · 未标记 {rest} 天</Text>
+        <Text style={[styles.small, { color: theme.secondary }]}>已过 {elapsed} 天{rest ? ' · 未标记 ' + rest + ' 天' : ''}</Text>
         <Text style={[styles.small, { color: theme.secondary }]}>{highlighted ? '所选' + label : '已标记'}占比 {ratio}%</Text>
       </View>
     </View>
@@ -78,15 +78,16 @@ export function PixelDistribution({ items, elapsed, recorded, selected, onSelect
 const styles = StyleSheet.create({
   box: { paddingHorizontal: spacing.md, paddingTop: spacing.xs, paddingBottom: spacing.sm, marginBottom: spacing.md, borderRadius: radii.lg },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, justifyContent: 'space-between' },
-  header: { minHeight: 42, paddingHorizontal: spacing.xs },
+  header: { minHeight: 40, paddingHorizontal: spacing.xs },
   title: { fontFamily: fonts.serif, fontSize: 16, fontWeight: '600', flexShrink: 1 },
   action: { fontSize: 12, fontWeight: '600' },
-  total: { fontFamily: fonts.serif, fontSize: 26, fontWeight: '600', paddingLeft: spacing.xs },
+  stats: { marginBottom: spacing.xs },
+  total: { fontFamily: fonts.serif, fontSize: 24, fontWeight: '600', paddingLeft: spacing.xs },
   copy: { flex: 1, alignItems: 'flex-end', paddingRight: spacing.xs },
   small: { fontSize: 11, lineHeight: 17, textAlign: 'right' },
-  item: { minHeight: 42, paddingHorizontal: spacing.xs, borderRadius: radii.sm },
+  item: { minHeight: 36, flexWrap: 'nowrap', paddingHorizontal: spacing.xs, borderRadius: radii.sm },
   mark: { height: 10, width: 10, borderRadius: 3 },
-  name: { fontSize: 12, flex: 1.5 },
+  name: { fontSize: 13, flex: 1.5 },
   track: { height: 6, flex: 1.3, borderRadius: 3, overflow: 'hidden' },
   fill: { height: 6, borderRadius: 3, minWidth: 2 },
   amount: { minWidth: 42, fontVariant: ['tabular-nums'], fontSize: 11, textAlign: 'right' },

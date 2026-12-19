@@ -32,7 +32,7 @@ export const EntryCard = memo(function EntryCard({ entry, onPress, onLongPress, 
         {entry.locationName ? <Text numberOfLines={1} style={[styles.location, { color: readingTheme.secondary }]}>⌖ {entry.locationName}</Text> : null}
         {latest ? (
           <View style={[styles.followUp, { backgroundColor: readingTheme.surface }]}>
-            <Text numberOfLines={1} style={[styles.followUpText, { color: readingTheme.secondary }]}>↳ {latest.content}</Text>
+            <Text numberOfLines={1} style={[styles.followUpText, { color: readingTheme.secondary }]}>↳ {latest.content.trim() || '查看后续媒体'}</Text>
             <Text style={[styles.followUpCount, { color: readingTheme.secondary }]}>{followUpCount > 1 ? `共 ${followUpCount} 条` : formatShortDateTime(latest.createdAt)}</Text>
           </View>
         ) : null}
@@ -58,11 +58,11 @@ const styles = StyleSheet.create({
   content: { flex: 1, paddingTop: spacing.sm, paddingBottom: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.xs },
   compactBadges: { flexShrink: 1, marginLeft: spacing.sm },
-  time: { color: colors.primary, fontSize: 11, fontWeight: '700' }, badges: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm }, mood: { color: colors.textSecondary, fontSize: 10 },
+  time: { color: colors.primary, fontSize: 12, fontWeight: '700' }, badges: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm }, mood: { color: colors.textSecondary, fontSize: 10 },
   summary: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm }, body: { flex: 1, color: colors.text, fontFamily: fonts.serif, fontSize: 15, lineHeight: 23, includeFontPadding: false },
   thumbnail: { width: 68, height: 68, borderRadius: radii.sm, backgroundColor: 'transparent' },
-  location: { marginTop: spacing.xs, color: colors.textFaint, fontSize: 9 },
+  location: { marginTop: spacing.xs, color: colors.textFaint, fontSize: 11 },
   followUp: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 6, paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radii.sm, backgroundColor: colors.surfaceMuted },
-  followUpCount: { color: colors.textFaint, fontSize: 10 },
-  followUpText: { flex: 1, color: colors.textSecondary, fontSize: 11, lineHeight: 16 },
+  followUpCount: { color: colors.textFaint, fontSize: 11 },
+  followUpText: { flex: 1, color: colors.textSecondary, fontSize: 12, lineHeight: 18 },
 });

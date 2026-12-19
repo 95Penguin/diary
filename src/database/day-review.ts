@@ -41,7 +41,7 @@ export async function listDayMoments(db: SQLiteDatabase, key: string, cursor: Da
   const { entries, replies } = dayFilters(key);
   const params = [...entries.params, ...replies.params];
   if (cursor) params.push(cursor.stamp, cursor.kind, cursor.itemId);
-  const rows = await db.getAllAsync<DayCursor & { id: string; content: string; favorite: number; media: number }>(`
+  const rows = await db.getAllAsync<DayCursor & { image: string | null; id: string; content: string; favorite: number; media: number }>(`
     WITH candidates AS (
       SELECT e.id, e.id AS itemId, e.occurred_at AS stamp, 'entry' AS kind
       FROM entries e WHERE ${entries.where}
@@ -54,7 +54,13 @@ export async function listDayMoments(db: SQLiteDatabase, key: string, cursor: Da
         ${cursor ? 'AND (julianday(stamp), kind, itemId) < (julianday(?), ?, ?)' : ''}
       ORDER BY julianday(stamp) DESC, kind DESC, itemId DESC LIMIT ${PAGE_SIZE + 1}
     )
-    SELECT p.*, substr(CASE WHEN p.kind = 'entry' THEN e.content ELSE f.content END, 1, 160) AS content,
+    SELECT p.*, CASE WHEN p.kind = 'entry' THEN
+        (SELECT json_object('uri', uri, 'mediaType', media_type, 'pairedVideoUri', paired_video_uri,
+          'duration', duration, 'thumbnailUri', thumbnail_uri) FROM entry_images WHERE entry_id = p.id ORDER BY sort_order, id LIMIT 1)
+      ELSE
+        (SELECT json_object('uri', uri, 'mediaType', media_type, 'pairedVideoUri', paired_video_uri,
+          'duration', duration, 'thumbnailUri', thumbnail_uri) FROM follow_up_images WHERE follow_up_id = p.itemId ORDER BY sort_order, id LIMIT 1)
+      END AS image, substr(CASE WHEN p.kind = 'entry' THEN e.content ELSE f.content END, 1, 160) AS content,
       p.kind = 'entry' AND e.favorited_at IS NOT NULL AS favorite,
       CASE WHEN p.kind = 'entry' THEN (SELECT count(*) FROM entry_images i WHERE i.entry_id = p.id)
         ELSE (SELECT count(*) FROM follow_up_images i WHERE i.follow_up_id = p.itemId) END AS media
@@ -62,7 +68,7 @@ export async function listDayMoments(db: SQLiteDatabase, key: string, cursor: Da
     ORDER BY julianday(p.stamp) DESC, p.kind DESC, p.itemId DESC`, params);
   const items = rows.slice(0, PAGE_SIZE).map((row): PeriodMoment => ({
     key, id: row.id, occurredAt: row.stamp, favorite: !!row.favorite, content: row.content,
-    media: row.media, thumbnail: null, ...(row.kind === 'entry' ? { kind: 'entry' } : { kind: 'followUp', followUpId: row.itemId }),
+    media: row.media, thumbnail: row.image ? JSON.parse(row.image) : null, ...(row.kind === 'entry' ? { kind: 'entry' } : { kind: 'followUp', followUpId: row.itemId }),
   }));
   const last = rows[PAGE_SIZE - 1];
   return { items, next: rows.length > PAGE_SIZE ? { stamp: last.stamp, kind: last.kind, itemId: last.itemId } : null };

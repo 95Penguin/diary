@@ -1,3 +1,5 @@
+import { formatNightTime } from '@/utils/date';
+import { dayRoute } from '@/utils/review-navigation';
 import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -179,7 +181,7 @@ export default function SleepLogScreen() {
   }
 
   async function manageRecord(record: SleepRecord) {
-    const answer = await showAppDialog({ title: `${nightLabel(record.nightDate)} · ${timeLabel(record.occurredAt)}`, actions: [{ label: '编辑时间', value: 'edit' }, { label: '删除记录', value: 'delete', tone: 'danger' }] });
+    const answer = await showAppDialog({ title: `${nightLabel(record.nightDate)} · ${formatNightTime(record.nightDate, record.occurredAt)}`, actions: [{ label: '编辑时间', value: 'edit' }, { label: '删除记录', value: 'delete', tone: 'danger' }] });
     if (answer === 'edit') openEdit(record);
     else if (answer === 'delete') {
       const confirm = await showAppDialog({ title: '删除这条睡眠记录？', actions: [{ label: '取消', value: 'cancel' }, { label: '删除', value: 'delete', tone: 'danger' }] });
@@ -210,10 +212,10 @@ export default function SleepLogScreen() {
       {hintVisible ? <Text accessibilityLiveRegion="polite" style={[styles.inlineHint, { color: readingTheme.secondary }]}>长按记录可编辑或删除</Text> : null}
       {saveNotice ? <Text accessibilityLiveRegion="polite" style={[styles.inlineHint, { color: readingTheme.accent }]}>{saveNotice}</Text> : null}
       {loading ? <ActivityIndicator color={readingTheme.accent} style={styles.loader} /> : records.length ? <View style={[styles.list, { backgroundColor: readingTheme.surface }]}>
-        {records.slice(0, 5).map((record, index) => <Pressable key={record.id} accessibilityRole="button" accessibilityLabel={`${nightLabel(record.nightDate)} ${timeLabel(record.occurredAt)}，长按编辑或删除`} onLongPress={() => void manageRecord(record)} delayLongPress={350} style={({ pressed }) => [styles.row, index > 0 && { borderTopColor: readingTheme.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && styles.pressed]}>
+        {records.slice(0, 5).map((record, index) => <Pressable key={record.id} accessibilityRole="button" accessibilityLabel={`${nightLabel(record.nightDate)} ${formatNightTime(record.nightDate, record.occurredAt)}，查看日期详情，长按编辑或删除`} onPress={() => router.push(dayRoute(record.nightDate))} onLongPress={() => void manageRecord(record)} delayLongPress={350} style={({ pressed }) => [styles.row, index > 0 && { borderTopColor: readingTheme.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && styles.pressed]}>
           <View style={[styles.rowIcon, { backgroundColor: readingTheme.background }]}><SymbolView name={{ ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }} size={15} tintColor={readingTheme.accent} /></View>
           <View style={styles.rowText}><Text style={[styles.rowDate, { color: readingTheme.text }]}>{dateLabel(record.nightDate)}</Text></View>
-          <Text style={[styles.rowTime, { color: readingTheme.text }]}>{timeLabel(record.occurredAt)}</Text>
+          <Text style={[styles.rowTime, { color: readingTheme.text }]}>{formatNightTime(record.nightDate, record.occurredAt)}</Text>
         </Pressable>)}
       </View> : <View style={[styles.empty, { backgroundColor: readingTheme.surface }]}><Text style={[styles.emptyTitle, { color: readingTheme.secondary }]}>还没有记录</Text></View>}
     </ScrollView>

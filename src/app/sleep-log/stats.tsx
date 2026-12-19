@@ -116,7 +116,7 @@ const styles = StyleSheet.create({
   safe: { flex: 1 }, header: { gap: spacing.md },
   metrics: { flexDirection: 'row', gap: spacing.sm },
   metric: { flex: 1, minWidth: 0, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radii.lg },
-  small: { fontSize: 10 },
+  small: { fontSize: 11 },
   value: { marginVertical: 2, fontFamily: fonts.serif, fontSize: 21, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  links: { marginTop: spacing.lg }, note: { marginTop: spacing.md, fontSize: 10, lineHeight: 16 },
+  links: { marginTop: spacing.lg }, note: { marginTop: spacing.md, fontSize: 11, lineHeight: 16 },
 });

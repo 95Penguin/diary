@@ -1,8 +1,10 @@
+import { usePagedList } from '@/hooks/use-paged-list';
+import { PageRetry } from '@/components/ui/page-retry';
 import { EntryLinkDialog } from '@/components/entry-link-dialog';
 import { FilterStrip } from '@/components/ui/filter-strip';
 import { PageHeader } from '@/components/ui/page-header';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { memo, useCallback, useEffect, useState } from 'react';
+import { FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -27,7 +29,7 @@ type PickEntry = (entry: SearchResultSummary['entry']) => void;
 
 export default function SearchScreen() {
   const { readingTheme } = useAppPreferences();
-  const { time, kind, value, linkTo: param } = useLocalSearchParams<{ time?: string; kind?: string; value?: string; linkTo?: string }>();
+  const { time, kind, value, favorite, linkTo: param } = useLocalSearchParams<{ time?: string; kind?: string; value?: string; favorite?: string; linkTo?: string }>();
   const linkTo = typeof param === 'string' && param ? param : undefined;
   const { source, error, reload } = useLinkSource(linkTo);
   const [target, setTarget] = useState<SearchResultSummary['entry'] | null>(null);
@@ -35,13 +37,18 @@ export default function SearchScreen() {
     Keyboard.dismiss();
     setTarget(entry);
   }, []);
-  const [filters, setFilters] = useState<EntryListFilters>(() => summarySearchFilters(time, kind, value));
+  const [filters, setFilters] = useState<EntryListFilters>(() => favorite === 'yes' ? { favorite: 'yes' } : summarySearchFilters(time, kind, value));
   const [query, setQuery] = useState('');
   const [filterOpen, setFilterOpen] = useState(false);
   const active = activeEntryFilters(filters);
   const today = useLocalDay();
   const relativeDay = filters.time && !parseEntryDateRange(filters.time) ? today : null;
   const keyword = query.trim();
+  const [debounced, setDebounced] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(keyword), keyword ? 220 : 0);
+    return () => clearTimeout(timer);
+  }, [keyword]);
   const entriesRevision = useJournalDataRevision(['entries']);
 
   function finishLink() {
@@ -83,12 +90,13 @@ export default function SearchScreen() {
         setFilters({ ...filters, favorite: 'yes' });
       } }] : []),
     ]} />
+    {keyword !== debounced && !debounced && !active.length && !linkTo && <Text style={[styles.resultCount, { color: readingTheme.secondary }]} accessibilityLiveRegion="polite">正在搜索…</Text>}
     {linkTo && error ? <LoadError title="暂时无法读取原记录" onRetry={reload} />
       : linkTo && source === null ? <PageState title="原记录已不存在" />
       : linkTo && !source ? <PageLoading />
-      : linkTo || keyword || active.length ? <SearchResults key={JSON.stringify([keyword, filters, entriesRevision, relativeDay, linkTo])}
-        keyword={keyword} filters={filters} linkTo={linkTo} onPick={linkTo ? pickEntry : undefined} />
-      : <PageState title="找回一段记忆" description="输入关键词，或直接按时间、地点等条件筛选。" />}
+      : linkTo || debounced || active.length ? <SearchResults key={JSON.stringify([filters, relativeDay, linkTo])} revision={entriesRevision} pending={keyword !== debounced}
+        keyword={debounced} filters={filters} linkTo={linkTo} onPick={linkTo ? pickEntry : undefined} />
+      : keyword ? null : <PageState title="找回一段记忆" description="输入关键词，或直接按时间、地点等条件筛选。" />}
     {linkTo && source && target && <EntryLinkDialog source={source} target={target} onClose={() => setTarget(null)}
       onSuccess={finishLink} />}
     {filterOpen && <TimelineFilterSheet query={keyword} linkTo={linkTo} filters={filters} onClose={() => setFilterOpen(false)}
@@ -96,50 +104,35 @@ export default function SearchScreen() {
   </SafeAreaView>;
 }
 
-// Separate result lists prevent late pages from crossing between searches.
-function SearchResults({ keyword, filters, linkTo, onPick }: {
+// Retain the previous keyword’s results only within the same filter and link context.
+function SearchResults({ keyword, filters, linkTo, onPick, revision, pending }: {
+  revision: number; pending: boolean;
   keyword: string; filters: EntryListFilters; linkTo?: string; onPick?: PickEntry;
 }) {
   const db = useSQLiteContext();
   const { readingTheme } = useAppPreferences();
-  const [results, setResults] = useState<SearchResultSummary[]>([]);
-  const [nextCursor, setNextCursor] = useState<EntryPageCursor | null>(null);
-  const [status, setStatus] = useState<'initial' | 'more' | 'ready' | 'failed'>('initial');
-  const inFlight = useRef(false);
-  const search = useCallback(async (cursor: EntryPageCursor | null = null) => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setStatus(cursor ? 'more' : 'initial');
-    try {
-      const page = await searchEntrySummaries(db, keyword, { filters, limit: 20, cursor, linkTo });
-      setResults((current) => cursor ? [...current, ...page.results] : page.results);
-      setNextCursor(page.nextCursor);
-      setStatus('ready');
-    } catch {
-      setStatus('failed');
-    } finally { inFlight.current = false; }
+  const read = useCallback(async (cursor: EntryPageCursor | null) => {
+    const result = await searchEntrySummaries(db, keyword, { filters, limit: 20, cursor, linkTo });
+    return { items: result.results.map(result => ({ result, keyword })), next: result.nextCursor };
   }, [db, filters, keyword, linkTo]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => void search(), keyword ? 220 : 0);
-    return () => clearTimeout(timer);
-  }, [keyword, search]);
-
-  if (status === 'initial') return <PageLoading />;
-  const retry = <Pressable accessibilityRole="button" onPress={() => void search(nextCursor)} style={styles.retry}>
-    <Text style={styles.retryText}>加载失败，点按重试</Text>
-  </Pressable>;
+  const page = usePagedList(read, 0, revision);
+  const results = page.items ?? page.previousItems;
+  const searching = pending || !!page.previousItems;
+  if (searching && !results?.length) return <PageLoading />;
+  if (page.error && !results?.length) return <PageState symbol="" title="搜索暂时失败" action={{ label: '重新搜索', onPress: page.reload }} />;
+  if (!results) return <PageLoading />;
   if (!results.length) {
-    if (status === 'failed') return <PageState symbol="" title="搜索暂时失败" action={{ label: '重新搜索', onPress: () => void search() }} />;
     const filtered = Object.values(filters).some(Boolean);
     if (linkTo && !keyword && !filtered) return <PageState title="暂无可选记录" description="已关联的记录不会重复显示。可以搜索其他记录。" />;
     return <PageState title="没有找到相关记录" description={filtered ? '点按上方已选条件即可移除，或试试其他日期。' : '换一个关键词试试。'} />;
   }
-  return <FlatList data={results} keyExtractor={(result) => result.entry.id}
-    renderItem={({ item }) => <SearchResultCard result={item} query={keyword} onPick={onPick} />}
-    ListHeaderComponent={<Text style={[styles.resultCount, { color: readingTheme.secondary }]}>{linkTo ? '选择一条记录进行关联' : (nextCursor ? '已显示' : '共') + ' ' + results.length + ' 条记录'}</Text>}
-    ListFooterComponent={status === 'failed' ? <View style={{ alignItems: 'center' }}>{retry}</View> : status === 'more' ? <ActivityIndicator color={readingTheme.accent} style={styles.moreLoader} /> : null}
-    onEndReachedThreshold={0.4} onEndReached={() => { if (nextCursor && status === 'ready') void search(nextCursor); }}
+  return <FlatList key={results[0].keyword} pointerEvents={searching ? 'none' : 'auto'}
+    importantForAccessibility={searching ? 'no-hide-descendants' : 'auto'}
+    data={results} keyExtractor={({ result }) => result.entry.id}
+    renderItem={({ item }) => <SearchResultCard result={item.result} query={item.keyword} onPick={onPick} />}
+    ListHeaderComponent={<Text style={[styles.resultCount, { color: readingTheme.secondary }]}>{searching ? '正在搜索…' : linkTo ? '选择一条记录进行关联' : (page.hasMore ? '已显示' : '共') + ' ' + results.length + ' 条记录'}</Text>}
+    ListFooterComponent={page.error ? <PageRetry retry={page.retry} refresh={page.refreshFailed} /> : null}
+    onEndReachedThreshold={0.4} onEndReached={searching ? undefined : page.more}
     contentContainerStyle={styles.results} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
     showsVerticalScrollIndicator={false} initialNumToRender={10} maxToRenderPerBatch={8} windowSize={7} />;
 }
@@ -176,11 +169,11 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
   searchBox: { marginTop: spacing.md, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginHorizontal: spacing.xl, paddingHorizontal: spacing.md, borderRadius: radii.md, backgroundColor: colors.surfaceMuted }, input: { flex: 1, minWidth: 0, color: colors.text, fontSize: 13 }, clear: { color: colors.textSecondary, fontSize: 20 },
   filterAction: { minHeight: 30, justifyContent: 'center', paddingLeft: spacing.md, borderLeftWidth: StyleSheet.hairlineWidth },
-  results: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl }, resultCount: { marginTop: spacing.sm, marginBottom: spacing.sm, color: colors.textSecondary, fontSize: 10 },
+  results: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl }, resultCount: { marginTop: spacing.sm, marginBottom: spacing.sm, color: colors.textSecondary, fontSize: 11 },
   moreLoader: { paddingVertical: spacing.lg }, retry: { minHeight: 42, justifyContent: 'center', marginTop: spacing.xl, paddingHorizontal: spacing.xl, borderRadius: radii.pill, backgroundColor: colors.primary }, retryText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   card: { marginBottom: spacing.sm, padding: spacing.md, borderRadius: radii.md, backgroundColor: colors.surfaceMuted }, pressed: { opacity: 0.66 },
-  cardHeader: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center', justifyContent: 'space-between' }, date: { color: colors.primary, fontSize: 10, fontWeight: '700' }, matchSource: { flexShrink: 1, marginLeft: 'auto', textAlign: 'right', color: colors.textFaint, fontSize: 9 },
+  cardHeader: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center', justifyContent: 'space-between' }, date: { color: colors.primary, fontSize: 12, fontWeight: '700' }, matchSource: { flexShrink: 1, marginLeft: 'auto', textAlign: 'right', color: colors.textFaint, fontSize: 11 },
   content: { marginTop: 6, color: colors.text, fontFamily: fonts.serif, fontSize: 14, lineHeight: 21 }, highlight: { color: colors.text, backgroundColor: colors.highlight, fontWeight: '700' },
-  matchRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, marginTop: spacing.sm, paddingTop: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }, matchLabel: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: radii.pill, backgroundColor: colors.primarySoft, color: colors.primary, fontSize: 9 }, matchText: { flex: 1, color: colors.textSecondary, fontSize: 11, lineHeight: 17 },
-  tag: { alignSelf: 'flex-start', marginTop: spacing.sm, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radii.pill, backgroundColor: colors.primarySoft }, tagText: { color: colors.primary, fontSize: 10 },
+  matchRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, marginTop: spacing.sm, paddingTop: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }, matchLabel: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: radii.pill, backgroundColor: colors.primarySoft, color: colors.primary, fontSize: 11 }, matchText: { flex: 1, color: colors.textSecondary, fontSize: 11, lineHeight: 17 },
+  tag: { alignSelf: 'flex-start', marginTop: spacing.sm, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radii.pill, backgroundColor: colors.primarySoft }, tagText: { color: colors.primary, fontSize: 11 },
 });

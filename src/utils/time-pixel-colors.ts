@@ -84,6 +84,10 @@ function contrastRatio(first: string, second: string) {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+export function noteMarkerColor(token: string) {
+  return relativeLuminance(timePixelColor(token)) > 0.43 ? '#527668' : 'rgba(255,255,255,0.82)';
+}
+
 export function timePixelTextColor(token: string) {
   const background = timePixelColor(token);
   return contrastRatio(background, '#000000') >= contrastRatio(background, '#FFFFFF') ? '#000000' : '#FFFFFF';
