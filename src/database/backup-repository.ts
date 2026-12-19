@@ -11,6 +11,7 @@ import { mergeJournalTemplateSettings } from '../utils/journal-templates.ts';
 import { mergeRestoredTimePixelRanges, type TimePixelRange } from './time-pixel-repository.ts';
 import { normalizeTimePixelSettings } from '../utils/time-pixels.ts';
 import { readSleepBackup } from './sleep-repository.ts';
+import { validateEntryLinks } from '../utils/backup-entry-links.ts';
 
 export async function createJournalExport(db: SQLiteDatabase, includeDrafts = false): Promise<JournalBackup> {
   const drafts = includeDrafts ? await listDrafts(db) : undefined;
@@ -18,6 +19,9 @@ export async function createJournalExport(db: SQLiteDatabase, includeDrafts = fa
   const entries = await db.getAllAsync<{
     id: string; content: string; occurred_at: string; created_at: string; updated_at: string; mood: string | null; weather: string | null; favorited_at: string | null; location_name: string | null; latitude: number | null; longitude: number | null; deleted_at: string | null;
   }>('SELECT id, content, occurred_at, created_at, updated_at, mood, weather, favorited_at, location_name, latitude, longitude, deleted_at FROM entries ORDER BY occurred_at ASC');
+  const links = await db.getAllAsync<{ leftId: string; rightId: string; updatedAt: string; deleted: number }>(
+    'SELECT left_id AS leftId, right_id AS rightId, updated_at AS updatedAt, deleted FROM entry_links ORDER BY left_id, right_id',
+  );
   const followUps = await db.getAllAsync<{
     id: string; entry_id: string; content: string; created_at: string; updated_at: string; deleted_at: string | null;
   }>('SELECT id, entry_id, content, created_at, updated_at, deleted_at FROM follow_ups ORDER BY created_at ASC');
@@ -76,7 +80,8 @@ export async function createJournalExport(db: SQLiteDatabase, includeDrafts = fa
   }
   return {
     format: 'shishi-journal',
-    version: includeDrafts ? 17 : 16,
+    version: links.length ? 18 : includeDrafts ? 17 : 16,
+    entryLinks: links.length ? links.map(link => ({ ...link, deleted: Boolean(link.deleted) })) : undefined,
     drafts,
     ...sleepBackup,
     exportedAt: new Date().toISOString(),
@@ -159,7 +164,27 @@ async function mergeEntries(
   }
 }
 
+// A link has its own clock. Editing either diary entry must not undo an unlink.
+// At the same timestamp prefer the tombstone, regardless of import order.
+async function mergeEntryLinks(db: SQLiteDatabase, links: NonNullable<JournalBackup['entryLinks']>) {
+  let updated = 0;
+  const width = 120; // 480 bound parameters
+  for (let i = 0; i < links.length; i += width) {
+    const chunk = links.slice(i, i + width);
+    const result = await db.runAsync(
+      `INSERT INTO entry_links (left_id, right_id, updated_at, deleted) VALUES ${chunk.map(() => '(?,?,?,?)').join(',')}
+       ON CONFLICT(left_id, right_id) DO UPDATE SET updated_at = excluded.updated_at, deleted = excluded.deleted
+       WHERE excluded.updated_at > entry_links.updated_at
+          OR (excluded.updated_at = entry_links.updated_at AND excluded.deleted > entry_links.deleted)`,
+      chunk.flatMap(link => [link.leftId, link.rightId, link.updatedAt, Number(link.deleted)]),
+    );
+    updated += result.changes;
+  }
+  return updated;
+}
+
 export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBackup): Promise<ImportResult> {
+  validateEntryLinks(backup);
   const result: ImportResult = { createdEntries: 0, updatedEntries: 0, createdFollowUps: 0, updatedFollowUps: 0, tags: 0 };
   if (backup.sleepRecords?.length || backup.sleepRecordDeletions?.length) {
     result.createdSleepRecords = 0;
@@ -191,6 +216,7 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
       }
     }
     await mergeEntries(txn, backup.entries, result, newerEntries);
+    if (backup.entryLinks) result.updatedEntryLinks = await mergeEntryLinks(txn, backup.entryLinks);
     if (backup.sleepHistoryCorrection) {
       const preservedCorrectedIds = new Set<string>();
       const correctedAt = new Date().toISOString();
@@ -422,6 +448,6 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
     const integrity = await txn.getAllAsync<{ quick_check: string }>('PRAGMA quick_check');
     if (foreignKeyProblems.length || integrity.some((row) => row.quick_check !== 'ok')) throw new Error('restore-integrity-check-failed');
   });
-  publishJournalDataChange('entries', 'metadata', 'media', 'drafts');
+  publishJournalDataChange('entries', 'metadata', 'media', 'drafts', 'links', 'sleep');
   return result;
 }

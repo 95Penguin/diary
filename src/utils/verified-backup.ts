@@ -22,9 +22,14 @@ export async function verifiedBackup(db: SQLiteDatabase, onProgress?: ZipBackupP
     const inspected = await inspectZipBackupFile(archive.uri, password);
     const fields = ['entries', 'followUps', 'images', 'followUpImages', 'timeCapsules', 'timeCapsuleImages',
       'timeCapsuleReplies', 'sleepRecords', 'sleepRecordDeletions', 'versions', 'tags', 'drafts', 'mediaMetadata',
-      'timePixelRanges', 'timePixelCategories', 'suppressedMemoryEntryIds'] as const;
+      'timePixelRanges', 'timePixelCategories', 'suppressedMemoryEntryIds', 'entryLinks'] as const;
     if (source.version !== inspected.version || inspected.exportedAt !== source.exportedAt ||
       fields.some((field) => (source[field]?.length ?? 0) !== (inspected[field]?.length ?? 0)) ||
+      source.entryLinks?.some((link, index) => {
+        const copy = inspected.entryLinks?.[index];
+        return copy?.leftId !== link.leftId || copy.rightId !== link.rightId ||
+          copy.updatedAt !== link.updatedAt || copy.deleted !== link.deleted;
+      }) ||
       draftMediaCount(source) !== draftMediaCount(inspected)) throw new Error('backup-verification-failed');
     return { ...archive, encrypted: Boolean(password), draftCount: source.drafts?.length ?? 0 };
   } catch (error) {

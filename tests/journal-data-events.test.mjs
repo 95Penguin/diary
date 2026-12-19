@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { applyCoordinatesToLocations, createEntry, getEntry } from '../src/database/journal-repository.ts';
+import { applyCoordinatesToLocations, createEntry, getEntry, restoreMemoryRecommendation, suppressMemoryEntry } from '../src/database/journal-repository.ts';
+import { createSleepRecord, deleteSleepRecord, saveSleepRecord } from '../src/database/sleep-repository.ts';
 import { migrateDatabase } from '../src/database/migrate.ts';
 import { publishJournalDataChange, subscribeToJournalDataChanges } from '../src/utils/journal-data-events.ts';
 import { createTestDatabase } from './sqlite-test-adapter.mjs';
@@ -43,6 +44,24 @@ test('repository writes publish only after the database write succeeds', async (
   }, { content: '失败写入', occurredAt: '2026-09-25T09:00:00.000Z' }));
 
   assert.deepEqual(received, [['entries', 'metadata']]);
+});
+
+test('annual reviews refresh after sleep edits and changes to recommendations, but not failed writes', async t => {
+  const db = createTestDatabase();
+  t.after(() => db.close());
+  await migrateDatabase(db);
+  const stamp = new Date(2026, 1, 1, 23, 30).toISOString();
+  const id = await createEntry(db, { content: '春天', occurredAt: stamp });
+  const received = [];
+  t.after(subscribeToJournalDataChanges(domains => received.push([...domains])));
+  const record = await createSleepRecord(db, stamp);
+  await assert.rejects(createSleepRecord(db, stamp), /UNIQUE/);
+  await saveSleepRecord(db, new Date(2026, 1, 2, 0, 10).toISOString(), record.id);
+  await deleteSleepRecord(db, record.id);
+  await deleteSleepRecord(db, record.id);
+  await suppressMemoryEntry(db, id);
+  await restoreMemoryRecommendation(db, id);
+  assert.deepEqual(received, [['sleep'], ['sleep'], ['sleep'], ['metadata'], ['metadata']]);
 });
 
 test('bulk coordinate backfill commits all locations and publishes one refresh', async (t) => {

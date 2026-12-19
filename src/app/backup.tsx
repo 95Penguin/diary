@@ -44,6 +44,11 @@ function formatBytes(bytes: number) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
+function linkSummary(links: NonNullable<JournalBackup['entryLinks']>) {
+  const removed = links.reduce((total, link) => total + Number(link.deleted), 0);
+  return `${links.length - removed} 对` + (removed ? ` · 已解除 ${removed} 对` : '');
+}
+
 export default function BackupScreen() {
   const db = useSQLiteContext();
   const { cloudBackupUri } = useLocalSearchParams<{ cloudBackupUri?: string }>();
@@ -143,7 +148,8 @@ export default function BackupScreen() {
       setPasswordPrompt(null);
       if (check) {
         setMessage('已检查清单和媒体文件，共 ' + backup.entries.length + ' 条记录、' + backup.followUps.length +
-          ' 条后续、' + (backup.sleepRecords?.length ?? 0) + ' 晚睡眠、' + (backup.drafts?.length ?? 0) + ' 份草稿。');
+          ' 条后续、' + (backup.sleepRecords?.length ?? 0) + ' 晚睡眠、' + (backup.drafts?.length ?? 0) + ' 份草稿。' +
+          (backup.entryLinks ? '手动关联 ' + linkSummary(backup.entryLinks) + '。' : ''));
       } else {
         zipPassword.current = password;
         setPendingZipUri(uri);
@@ -456,7 +462,8 @@ export default function BackupScreen() {
       setOperationProgress({ label: '恢复已完成', value: 1 });
       const draftReport = pendingBackup.drafts?.length
         ? '新增 ' + result.createdDrafts + ' 份草稿，保留本机已有的 ' + result.skippedDrafts + ' 份。' : '';
-      setMessage(draftReport + `恢复完成：新增 ${created} 条，更新 ${updated} 条${createdSleep || updatedSleep ? `；睡眠记录新增 ${createdSleep} 晚、更新 ${updatedSleep} 晚` : ''}${restoredPreferences ? '，个人资料和设置已恢复' : ''}。${sleepOnly ? '睡眠记录已合并。' : '恢复前快照已安全保留。'}`);
+      const linkReport = result.updatedEntryLinks ? `已更新 ${result.updatedEntryLinks} 对记录的关联状态。` : '';
+      setMessage(draftReport + `恢复完成，新增 ${created} 条，更新 ${updated} 条${createdSleep || updatedSleep ? `，睡眠记录新增 ${createdSleep} 晚、更新 ${updatedSleep} 晚` : ''}${restoredPreferences ? '，个人资料和设置已恢复' : ''}。${linkReport}${sleepOnly ? '睡眠记录已合并。' : '恢复前快照已安全保留。'}`);
     } catch (error) {
       void recordAppError(`backup.restore.${restoreStage}`, error);
       if (!imported) createdImageUris.forEach(deleteJournalImage);
@@ -529,7 +536,7 @@ export default function BackupScreen() {
       {advancedVisible ? <View style={styles.advancedArea}>
         <View style={[styles.explanation, { backgroundColor: readingTheme.surface }]}>
           <Text style={[styles.explanationTitle, { color: readingTheme.text }]}>完整备份说明</Text>
-          <Text style={[styles.explanationText, { color: readingTheme.secondary }]}>ZIP 包含日记、后续、睡眠、时间胶囊、个人资料、设置和本地媒体。草稿箱可选。未发送的后续和旧日记的临时编辑仅留在本机。密码保护不适用于本机数据库、睡眠 JSON 和可阅读导出。</Text>
+          <Text style={[styles.explanationText, { color: readingTheme.secondary }]}>ZIP 包含日记、手动关联、后续、睡眠、时间胶囊、个人资料、设置和本地媒体。草稿箱可选。未发送的后续和旧日记的临时编辑仅留在本机。密码保护不适用于本机数据库、睡眠 JSON 和可阅读导出。</Text>
         </View>
         <SettingRow title="可阅读导出" description="生成 Markdown / HTML，用于阅读或打印" route="/readable-export" />
         {Platform.OS === 'android' && <View style={[styles.directoryCard, { borderColor: readingTheme.border }]}>
@@ -576,12 +583,16 @@ export default function BackupScreen() {
               <View style={[styles.preview, { backgroundColor: readingTheme.surface }]}>
                 <View style={styles.previewRow}><Text style={[styles.previewLabel, { color: readingTheme.secondary }]}>备份时间</Text><Text style={[styles.previewValue, { color: readingTheme.text }]}>{formatShortDateTime(pendingBackup.exportedAt)}</Text></View>
                 <View style={styles.previewRow}><Text style={[styles.previewLabel, { color: readingTheme.secondary }]}>备份版本</Text><Text style={[styles.previewValue, { color: readingTheme.text }]}>v{pendingBackup.version}</Text></View>
+                {pendingBackup.entryLinks && <View style={styles.previewRow}>
+                  <Text style={[styles.previewLabel, { color: readingTheme.secondary }]}>手动关联</Text>
+                  <Text style={[styles.previewValue, { color: readingTheme.text }]}>{linkSummary(pendingBackup.entryLinks)}</Text>
+                </View>}
                 <View style={styles.previewRow}><Text style={[styles.previewLabel, { color: readingTheme.secondary }]}>地点目录</Text><Text style={[styles.previewValue, { color: readingTheme.text }]}>{pendingBackup.metadataCatalog?.locations.length ?? 0} 个地点</Text></View>
                 <View style={styles.previewRow}><Text style={[styles.previewLabel, { color: readingTheme.secondary }]}>个人资料</Text><Text style={[styles.previewValue, { color: readingTheme.text }]}>{pendingBackup.appPreferences ? `${pendingBackup.appPreferences.nickname}${pendingBackup.appPreferences.avatarLocalUri ? ' · 含头像' : ''}` : '旧版备份未包含'}</Text></View>
                 <View style={styles.previewRow}><Text style={[styles.previewLabel, { color: readingTheme.secondary }]}>显示与偏好设置</Text><Text style={[styles.previewValue, { color: readingTheme.text }]}>{pendingBackup.appPreferences ? '将一并恢复' : '保留本机设置'}</Text></View>
               </View>
             </> : null}
-            <Text style={[styles.confirmHint, { color: readingTheme.secondary }]}>{pendingBackup?.sleepHistoryCorrection ? '将校正旧文档导入的睡眠日期；保留在应用里手动修改或补记的记录。恢复前会保存睡眠记录快照。' : pendingBackup && isSleepOnlyBackup(pendingBackup) ? '仅合并睡眠记录，不改动日记和个人设置。' : '同一日记保留较新的版本。已有草稿、应用锁和 ZIP 密码设置保持不变。'}</Text>
+            <Text style={[styles.confirmHint, { color: readingTheme.secondary }]}>{pendingBackup?.sleepHistoryCorrection ? '将校正旧文档导入的睡眠日期；保留在应用里手动修改或补记的记录。恢复前会保存睡眠记录快照。' : pendingBackup && isSleepOnlyBackup(pendingBackup) ? '仅合并睡眠记录，不改动日记和个人设置。' : '同一日记保留较新的版本。' + (pendingBackup?.entryLinks ? '手动关联以最近一次添加或解除为准。' : '') + '已有草稿、应用锁和 ZIP 密码设置保持不变。'}</Text>
           </ScrollView>
           {importing && operationProgress && <Text accessibilityLiveRegion="polite" style={[styles.progressLabel, { color: readingTheme.accent }]}>{operationProgress.label}</Text>}
           <View style={styles.confirmActions}><Pressable disabled={importing} onPress={dismissPendingBackup} style={[styles.confirmButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.cancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable><Pressable disabled={importing} onPress={() => void restoreBackup()} style={[styles.confirmButton, styles.restoreButton]}>{importing ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.restoreText}>开始恢复</Text>}</Pressable></View>

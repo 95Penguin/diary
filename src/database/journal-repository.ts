@@ -14,6 +14,7 @@ export type { EntryFilterKind, EntryListFilter, EntryListFilters, EntryPageCurso
 export type { LocationCategory } from './metadata-catalog.ts';
 export * from './backup-repository.ts';
 export * from './entry-browse.ts';
+export * from './entry-links.ts';
 export * from './entry-search.ts';
 export * from './entry-trash.ts';
 export * from './draft-repository.ts';
@@ -93,7 +94,8 @@ export async function listMemoryAttributeIndex(db: SQLiteDatabase, kind: 'tag' |
 }
 
 export async function restoreMemoryRecommendation(db: SQLiteDatabase, entryId: string) {
-  await db.runAsync('DELETE FROM memory_suppressed_entries WHERE entry_id = ?', entryId);
+  const result = await db.runAsync('DELETE FROM memory_suppressed_entries WHERE entry_id = ?', entryId);
+  if (result.changes) publishJournalDataChange('metadata');
 }
 
 
@@ -786,6 +788,7 @@ export async function suppressMemoryEntry(db: SQLiteDatabase, entryId: string) {
     'INSERT OR REPLACE INTO memory_suppressed_entries (entry_id, suppressed_at) VALUES (?, ?)',
     entryId, new Date().toISOString(),
   );
+  publishJournalDataChange('metadata');
 }
 
 export async function getJournalStats(db: SQLiteDatabase): Promise<JournalStats> {

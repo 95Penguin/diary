@@ -29,7 +29,8 @@ export type FootprintEntry = { id: string; content: string; occurredAt: string; 
 export type PendingFootprintEntry = Pick<FootprintEntry, 'id' | 'content' | 'occurredAt' | 'locationName'>;
 export type PendingLocationGroup = { locationName: string; count: number };
 export type JournalBackup = {
-  format: 'shishi-journal'; version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17; exportedAt: string; timezone: string;
+  format: 'shishi-journal'; version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18; exportedAt: string; timezone: string;
+  entryLinks?: { leftId: string; rightId: string; updatedAt: string; deleted: boolean }[];
   drafts?: Draft[];
   sleepRecords?: { id: string; nightDate: string; occurredAt: string; createdAt: string; updatedAt: string }[];
   sleepRecordDeletions?: { id: string; deletedAt: string }[];
@@ -105,7 +106,7 @@ export type JournalBackup = {
     exportLocationMode?: 'include' | 'hidden';
   };
 };
-export type ImportResult = { createdDrafts?: number; skippedDrafts?: number; createdEntries: number; updatedEntries: number; createdFollowUps: number; updatedFollowUps: number; tags: number; createdSleepRecords?: number; updatedSleepRecords?: number };
+export type ImportResult = { createdDrafts?: number; skippedDrafts?: number; createdEntries: number; updatedEntries: number; createdFollowUps: number; updatedFollowUps: number; tags: number; updatedEntryLinks?: number; createdSleepRecords?: number; updatedSleepRecords?: number };
 export type SearchMatchSource = 'content' | 'followUp' | 'tag' | 'location';
 export type SearchResult = { entry: Entry; sources: SearchMatchSource[]; matchingLocation?: string; matchingFollowUp?: string; matchingFollowUpId?: string; matchingTag?: string };
 export type SearchResultSummary = { mediaCount: number; favorite: boolean; entry: Pick<Entry, 'id' | 'content' | 'occurredAt'>; sources: SearchMatchSource[]; matchingLocation?: string; matchingFollowUp?: string; matchingFollowUpId?: string; matchingTag?: string };

@@ -1,0 +1,79 @@
+import { appendDateRange } from './entry-filters.ts';
+
+export type StatisticsPeriod = 'week' | 'month' | 'year';
+
+export type StatisticsRange = {
+  start: string;
+  end: string;
+};
+
+function startOfLocalDay(value: Date) {
+  const result = new Date(value);
+  result.setHours(0, 0, 0, 0);
+  return result;
+}
+
+export function getStatisticsRange(
+  period: StatisticsPeriod,
+  anchor: Date = new Date(),
+  offset = 0,
+): StatisticsRange {
+  if (!Number.isInteger(offset)) {
+    throw new Error('统计周期偏移量必须是整数');
+  }
+  const start = startOfLocalDay(anchor);
+  if (period === 'week') {
+    const mondayOffset = (start.getDay() + 6) % 7;
+    start.setDate(start.getDate() - mondayOffset + offset * 7);
+  } else if (period === 'month') {
+    start.setDate(1);
+    start.setMonth(start.getMonth() + offset);
+  } else {
+    start.setMonth(0, 1);
+    start.setFullYear(start.getFullYear() + offset);
+  }
+
+  const end = new Date(start);
+  if (period === 'week') end.setDate(end.getDate() + 7);
+  else if (period === 'month') end.setMonth(end.getMonth() + 1);
+  else end.setFullYear(end.getFullYear() + 1);
+
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+
+// Compare Jan 1 through the same local calendar day last year. When there is
+// no Feb 29, the comparison ends after Feb 28 rather than after March 1.
+export function statisticsWindow(period: StatisticsPeriod, anchor: Date, offset: number, asOf?: Date) {
+  const range = getStatisticsRange(period, anchor, offset);
+  if (period === 'year' && asOf && asOf.getFullYear() === anchor.getFullYear()) {
+    const year = asOf.getFullYear() + offset;
+    const month = asOf.getMonth();
+    const lastDay = new Date(year, month + 1, 0).getDate();
+    range.end = new Date(year, month, Math.min(asOf.getDate(), lastDay) + 1).toISOString();
+  }
+  return range;
+}
+
+export function statisticsFilter(range: StatisticsRange, followUp = false) {
+  const where = ['e.deleted_at IS NULL'];
+  const params: (number | string)[] = [];
+  if (followUp) where.push('f.deleted_at IS NULL');
+  appendDateRange(where, params, range.start, range.end, followUp ? 'f.created_at' : 'e.occurred_at');
+  return { where: where.join(' AND '), params };
+}
+
+// Mirror countJournalCharacters without passing every entry over the native
+// bridge. SQLite LENGTH counts code points. Only scan for the less common
+// ECMAScript whitespace characters when one actually occurs in the text.
+const common = ' \t\n\r';
+const uncommon = '\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
+function lengthWithout(whitespace: string) {
+  const stripped = [...whitespace].reduce((sql, ch) => `replace(${sql}, char(${ch.codePointAt(0)}), '')`, 'e.content');
+  return `length(${stripped})`;
+}
+
+export const journalCharacters = `CASE
+  WHEN e.content GLOB '*[${uncommon}]*' THEN ${lengthWithout(common + uncommon)}
+  WHEN e.content GLOB '*[${common}]*' THEN ${lengthWithout(common)}
+  ELSE length(e.content) END`;

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
 import { router, type Href } from 'expo-router';
@@ -10,7 +10,7 @@ import { TimelineFilterSheet } from '@/components/timeline-filter-sheet';
 import { showAppDialog } from '@/components/app-dialog-host';
 import { EmptyState } from '@/components/empty-state';
 import { EntryCard } from '@/components/entry-card';
-import { getEntryCard, countEntriesForLocalDate, listEntryMonthIndex, findTimelineJumpTarget, listNewerEntryPage, listEntryPage, type EntryListFilters, type EntryPageCursor, type EntryMonthIndexItem } from '@/database/journal-repository';
+import { countEntriesForLocalDate, listEntryMonthIndex, findTimelineJumpTarget, listNewerEntryPage, listEntryPage, refreshTimelineWindow, TIMELINE_MEMORY_WINDOW, TIMELINE_PAGE_SIZE as PAGE_SIZE, type EntryListFilters, type EntryPageCursor, type EntryMonthIndexItem } from '@/database/journal-repository';
 import type { Entry } from '@/domain/journal';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { groupLabel, weekdayLabel } from '@/utils/date';
@@ -20,10 +20,7 @@ import { finishStartupMetric, startupTimer } from '@/utils/startup-performance';
 import { recordAppError } from '@/utils/app-error-log';
 import { appendOlderWindow, prependNewerWindow } from '@/utils/timeline-window';
 
-const PAGE_SIZE = 30;
-const TIMELINE_MEMORY_WINDOW = PAGE_SIZE * 6;
-
-function TimelineComponent({ onReady, todayKey, refreshKey, entryRefresh, scrollRequest, onOpen, onLongPress }: { onReady: () => void; todayKey: string; refreshKey: number; entryRefresh: { id: string; revision: number } | null; scrollRequest: number; onOpen: (entry: Entry) => void; onLongPress: (entry: Entry) => void }) {
+function TimelineComponent({ onReady, todayKey, refreshKey, detailRevision, scrollRequest, onOpen, onLongPress }: { onReady: () => void; todayKey: string; refreshKey: number; detailRevision: number; scrollRequest: number; onOpen: (entry: Entry) => void; onLongPress: (entry: Entry) => void }) {
   const db = useSQLiteContext();
   const { readingTheme } = useAppPreferences();
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -64,75 +61,68 @@ function TimelineComponent({ onReady, todayKey, refreshKey, entryRefresh, scroll
   const activeFilterCount = filterLabels.length;
   const filterSummary = filterLabels.join(' · ');
 
-  const loadFirstPage = useCallback(async () => {
+  const loadTimeline = useCallback(async (window?: { first: EntryPageCursor | null; size: number }) => {
     const currentRequest = ++requestId.current;
-    paging.current = false;
+    paging.current = true;
     try {
-      const page = await listEntryPage(db, { limit: PAGE_SIZE, filters, cursor: jumpStartCursor });
+      const page = window
+        ? await refreshTimelineWindow(db, { ...window, filters })
+        : { ...await listEntryPage(db, { limit: PAGE_SIZE, filters, cursor: jumpStartCursor }), hasNewer: Boolean(jumpStartCursor) };
       if (currentRequest !== requestId.current) return;
       setLoadError(false);
       setPageError(null);
       setEntries(page.entries);
       setCursor(page.nextCursor);
       setHasMore(Boolean(page.nextCursor));
-      if (jumpStartCursor) {
-        const first = page.entries[0];
-        setNewerCursor(first ? entryCursor(first) : jumpStartCursor);
-        setHasNewer(Boolean(first));
-      } else {
-        setNewerCursor(null);
-        setHasNewer(false);
-      }
+      const first = page.entries[0];
+      setNewerCursor(page.hasNewer && first ? entryCursor(first) : null);
+      setHasNewer(page.hasNewer && Boolean(first));
       if (pendingJumpRef.current && page.entries[0]) {
         pendingJumpRef.current = false;
         setHighlightedEntryId(page.entries[0].id);
         setTimeout(() => setHighlightedEntryId(null), 600);
         requestAnimationFrame(() => listRef.current?.scrollToLocation({ sectionIndex: 0, itemIndex: 0, animated: false, viewOffset: 0 }));
       }
-      finishStartupMetric('home', initialLoadStartedAt.current);
-      onReady();
+      if (!window) {
+        finishStartupMetric('home', initialLoadStartedAt.current);
+        onReady();
+      }
     } catch (error) {
       void recordAppError('timeline.load', error);
       if (currentRequest === requestId.current) setLoadError(true);
     } finally {
       if (currentRequest === requestId.current) {
+        paging.current = false;
         setLoading(false);
         setLoadingMore(false);
         setLoadingNewer(false);
-        void SplashScreen.hideAsync();
+        if (!window) void SplashScreen.hideAsync();
       }
     }
   }, [db, filters, jumpStartCursor, onReady]);
 
+  // A return can involve multiple details. Snapshot the current range only when
+  // the detail revision changes, never each time paging adds more cards.
+  const previousDetailRevision = useRef(detailRevision);
+  const currentWindow = useEffectEvent(() => ({
+    first: hasNewer && entries.length ? entryCursor(entries[0]) : null,
+    size: entries.length,
+  }));
   useEffect(() => {
     if (refreshKey <= 0) return;
-    const timer = setTimeout(() => void loadFirstPage(), 0);
+    const timer = setTimeout(() => {
+      const fromDetail = previousDetailRevision.current !== detailRevision;
+      previousDetailRevision.current = detailRevision;
+      void loadTimeline(fromDetail ? currentWindow() : undefined);
+    }, 0);
     return () => clearTimeout(timer);
-  }, [loadFirstPage, refreshKey, relativeDay]);
+  }, [loadTimeline, refreshKey, relativeDay, detailRevision]);
 
   useEffect(() => {
     if (!loading || entries.length) return;
     const timer = setTimeout(() => setShowInitialLoader(true), 300);
     return () => clearTimeout(timer);
   }, [entries.length, loading]);
-
-  useEffect(() => {
-    if (!entryRefresh) return;
-    let active = true;
-    void getEntryCard(db, entryRefresh.id, filters).then((updated) => {
-      if (!active) return;
-      setEntries((current) => {
-        const existingIndex = current.findIndex((item) => item.id === entryRefresh.id);
-        if (existingIndex < 0) return current;
-        if (!updated) return current.filter((item) => item.id !== entryRefresh.id);
-        const next = [...current];
-        next[existingIndex] = updated;
-        next.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-        return next;
-      });
-    }).catch(() => { /* Keep the existing card when a detail refresh fails. */ });
-    return () => { active = false; };
-  }, [db, entryRefresh, filters]);
 
   const loadMore = useCallback(async () => {
     if (!hasMore || !cursor || loading || loadingMore) return;
@@ -228,7 +218,7 @@ function TimelineComponent({ onReady, todayKey, refreshKey, entryRefresh, scroll
 
   async function openTimeIndex(initialDate?: string) {
     try {
-      const revision = refreshKey + (entryRefresh?.revision ?? 0);
+      const revision = refreshKey + detailRevision;
       const cache = cachedIndex.current;
       const items = cache && cache.filters === filters && cache.revision === revision && cache.day === relativeDay
         ? cache.items : await listEntryMonthIndex(db, filters);
@@ -302,7 +292,7 @@ function TimelineComponent({ onReady, todayKey, refreshKey, entryRefresh, scroll
     } else if (hasNewer) {
       setLoading(true);
       pendingJumpRef.current = true;
-      void loadFirstPage();
+      void loadTimeline();
     } else requestAnimationFrame(() => listRef.current?.scrollToLocation({ sectionIndex: 0, itemIndex: 0, animated: true, viewOffset: 0 }));
   }
 
@@ -314,7 +304,7 @@ function TimelineComponent({ onReady, todayKey, refreshKey, entryRefresh, scroll
   }, [groups.length, scrollRequest]);
 
   if (loading && !entries.length) return showInitialLoader ? <ActivityIndicator style={styles.loader} color={readingTheme.accent} /> : <View />;
-  if (loadError && !entries.length) return <View style={styles.loadFailure}><Text style={[styles.loadFailureTitle, { color: readingTheme.text }]}>时间轴暂时没有加载出来</Text><Text style={[styles.loadFailureText, { color: readingTheme.secondary }]}>记录仍保存在本机，可以重新读取。</Text><Pressable onPress={() => void loadFirstPage()} style={styles.retryButton}><Text style={styles.retryButtonText}>重新读取</Text></Pressable></View>;
+  if (loadError && !entries.length) return <View style={styles.loadFailure}><Text style={[styles.loadFailureTitle, { color: readingTheme.text }]}>时间轴暂时没有加载出来</Text><Text style={[styles.loadFailureText, { color: readingTheme.secondary }]}>记录仍保存在本机，可以重新读取。</Text><Pressable onPress={() => void loadTimeline()} style={styles.retryButton}><Text style={styles.retryButtonText}>重新读取</Text></Pressable></View>;
   function openFilterPicker() {
     setFilterPickerVisible(true);
   }
@@ -329,12 +319,12 @@ function TimelineComponent({ onReady, todayKey, refreshKey, entryRefresh, scroll
     pendingJumpRef.current = false;
     if (shouldReload) setLoading(true);
     if (filtersChanged) setFilters(nextFilters);
-    else if (hasNewer && !jumpStartCursor) void loadFirstPage();
+    else if (hasNewer && !jumpStartCursor) void loadTimeline();
     setFilterPickerVisible(false);
   }
 
   return <View style={styles.timelineContainer}>
-    {loadError && entries.length ? <Pressable onPress={() => void loadFirstPage()} style={styles.refreshFailure}><Text style={styles.refreshFailureText}>暂时无法刷新，正在显示上次内容　重试</Text></Pressable> : null}
+    {loadError && entries.length ? <Pressable onPress={() => void loadTimeline()} style={styles.refreshFailure}><Text style={styles.refreshFailureText}>暂时无法刷新，正在显示上次内容　重试</Text></Pressable> : null}
     {jumpNotice ? <View pointerEvents="none" style={styles.timelineNotice}><Text style={styles.timelineNoticeText}>{jumpNotice}</Text></View> : null}
     <View style={styles.timelineTools}><CompactPillButton accessibilityLabel={activeFilterCount ? '筛选，' + filterSummary : '筛选'} onPress={openFilterPicker} style={[styles.filterMenuButton, { backgroundColor: activeFilterCount ? colors.primary : readingTheme.surface }]}><Text numberOfLines={1} style={[styles.filterMenuText, { color: readingTheme.accent }, Boolean(activeFilterCount) && styles.filterMenuTextActive]}>{filterSummary || '筛选'}</Text><View style={[styles.filterChevron, { borderColor: readingTheme.accent }, Boolean(activeFilterCount) && styles.filterChevronActive, filterPickerVisible && styles.filterChevronOpen]} /></CompactPillButton><View style={styles.timelineToolSpacer} /><CompactPillButton accessibilityLabel="打开回忆" onPress={() => router.push('/memories' as Href)} style={[styles.memoryShortcut, { backgroundColor: readingTheme.surface }]}><Text style={[styles.memoryShortcutText, { color: readingTheme.accent }]}>✦ 回忆</Text></CompactPillButton></View>
     <SectionList

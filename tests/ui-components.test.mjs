@@ -4,11 +4,15 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { jsx, jsxs, Fragment } from 'react/jsx-runtime';
 import ts from 'typescript';
+import { formatListDateTime } from '../src/utils/date.ts';
+import { encodeEntryDateRange, localDateKey } from '../src/utils/entry-time-range.ts';
+import { buildHeatmapGrid } from '../src/utils/memory-insights.ts';
 
 const theme = { text: 'text', secondary: 'muted', accent: 'accent', danger: 'danger', surface: 'card' };
 
-function loadComponent(name, { router, width = 390, fontScale = 1 } = {}) {
-  const source = readFileSync(new URL('../src/components/ui/' + name + '.tsx', import.meta.url), 'utf8');
+function loadComponent(name, { router, width = 390, fontScale = 1, dependencies = {} } = {}) {
+  const file = name.endsWith('.ts') ? name : name + '.tsx';
+  const source = readFileSync(new URL('../src/components/ui/' + file, import.meta.url), 'utf8');
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
@@ -16,16 +20,17 @@ function loadComponent(name, { router, width = 390, fontScale = 1 } = {}) {
     'react/jsx-runtime': { jsx, jsxs, Fragment },
     'expo-router': { router },
     'react-native': {
-      Pressable: 'Pressable', View: 'View', Text: 'Text',
+      Pressable: 'Pressable', View: 'View', Text: 'Text', ScrollView: 'ScrollView',
       StyleSheet: { create: (styles) => styles },
       useWindowDimensions: () => ({ width, fontScale }),
     },
     '@/preferences/app-preferences': { useAppPreferences: () => ({ readingTheme: theme }) },
     '@/theme/tokens': { colors: {}, fonts: {}, radii: {}, spacing: {} },
-    './buttons': { buttonMetrics: { minimumTouchTarget: 44 } },
+    './buttons': { buttonMetrics: { minimumTouchTarget: 44 }, CompactPillButton: 'CompactPillButton' },
+    ...dependencies,
   };
   const exports = {};
-  vm.runInNewContext(compiled, { exports, require: (id) => mocks[id] });
+  vm.runInNewContext(compiled, { exports, Map, require: (id) => mocks[id] });
   return exports;
 }
 
@@ -79,4 +84,103 @@ test('choice preserves numeric zero and stacks on narrow screens or with large f
     off.props.onPress();
     assert.deepEqual(values, [7, 0]);
   }
+});
+
+test('shared filters expose selected state and preserve distinct actions on narrow screens', () => {
+  const { FilterStrip } = loadComponent('filter-strip', { width: 320 });
+  const calls = [];
+  const strip = FilterStrip({ options: [
+    { key: 'all', label: '全部', onPress: () => calls.push('all') },
+    { key: 'manual', label: '手动', accessibilityLabel: '手动关联', selected: true, onPress: () => calls.push('manual') },
+  ] });
+  assert.equal(strip.props.horizontal, true);
+  const [all, manual] = strip.props.children;
+  assert.equal(manual.props.accessibilityLabel, '手动关联');
+  assert.equal(manual.props.accessibilityState.selected, true);
+  assert.equal(all.props.accessibilityState.selected, false);
+  manual.props.onPress();
+  all.props.onPress();
+  assert.deepEqual(calls, ['manual', 'all']);
+});
+
+test('link confirmation previews both entries and only navigates after a successful write', async () => {
+  const calls = [];
+  let fail = true;
+  const { EntryLinkDialog } = loadComponent('../entry-link-dialog', { dependencies: {
+    'expo-sqlite': { useSQLiteContext: () => 'db' },
+    '@/components/app-dialog': { AppDialog: 'AppDialog' },
+    '@/utils/date': { formatListDateTime },
+    '@/database/journal-repository': { setEntryLink: async (...args) => {
+      if (fail) throw new Error('busy');
+      calls.push(args);
+    } },
+  } });
+  const source = { id: 'a', occurredAt: '2026-02-01T12:45:00', content: '开始一段旅行' };
+  const target = { id: 'b', occurredAt: '2026-02-08T04:07:00', content: '' };
+  const dialog = linked => EntryLinkDialog({
+    source, target, linked, onClose: () => calls.push('close'), onSuccess: () => calls.push('success'),
+  }).props;
+  const { message, actions } = dialog(false);
+  assert.match(message, /2026\/02\/01 12:45\n开始一段旅行/);
+  assert.match(message, /2026\/02\/08 04:07\n媒体记录/);
+  await assert.rejects(actions[1].onPress(), /busy/);
+  assert.deepEqual(calls, []);
+  fail = false;
+  await actions[1].onPress();
+  assert.deepEqual(calls.splice(0), [['db', 'a', 'b', true], 'close', 'success']);
+  dialog(true).actions[0].onPress();
+  assert.deepEqual(calls.splice(0), ['close']);
+  await dialog(true).actions[1].onPress();
+  assert.deepEqual(calls, [['db', 'a', 'b', false], 'close', 'success']);
+});
+
+test('annual heatmaps share leap-day selection and open a local date range with optional filters', () => {
+  const routes = [];
+  const dates = { encodeEntryDateRange, localDateKey };
+  const search = loadComponent('../annual/record-search.ts', {
+    router: { push: route => routes.push(route) }, dependencies: { '@/utils/entry-time-range': dates },
+  });
+  const day = new Date(2024, 1, 29);
+  for (const data of [new Map([['2-29', 3]]), [{ key: '2024-02-29', count: 3 }, { key: '2024-03-01', count: 0 }]]) {
+    let selected = null;
+    const { YearHeatmap } = loadComponent('../annual/year-heatmap', { dependencies: {
+      react: {
+        memo: component => component, useRef: current => ({ current }), useEffect: () => {},
+        useMemo: get => get(), useState: initial => [initial === null ? selected : initial, next => { selected = next; }],
+      },
+      '@/utils/entry-time-range': dates, '@/utils/memory-insights': { buildHeatmapGrid },
+      '@/components/annual/record-search': search,
+    } });
+    const render = () => YearHeatmap({ year: 2024, today: day, data }).props.children;
+    const weeks = render()[0].props.children.props.children[1].props.children;
+    const buttons = weeks.flatMap(week => week.props.children).filter(cell => cell.type === 'Pressable');
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0].props.accessibilityLabel, '2024年2月29日，3条记录');
+    buttons[0].props.onPress();
+    render()[1].props.children[0].props.onPress();
+    assert.equal(routes.at(-1).pathname, '/search');
+    assert.equal(routes.at(-1).params.time, 'range:2024-02-29:2024-02-29');
+  }
+  search.viewRecords(day, new Date(2024, 2, 3), { kind: 'tag', value: '周末' });
+  assert.deepEqual({ ...routes.at(-1).params }, { kind: 'tag', value: '周末', time: 'range:2024-02-29:2024-03-03' });
+});
+
+test('year picker shows newest years first and restores the measured position of the selected year', () => {
+  const selected = [];
+  const { YearPickerSheet } = loadComponent('../annual/year-picker-sheet', { dependencies: {
+    react: { useRef: current => ({ current }) }, '@/components/ui/bottom-sheet': { BottomSheet: 'BottomSheet' },
+  } });
+  const options = [{ year: 2022, count: 1 }, { year: 2023, count: 0 }, { year: 2024, count: 7 }];
+  const sheet = YearPickerSheet({ year: 2022, options, visible: true, onSelect: year => selected.push(year) });
+  const list = sheet.props.children[1];
+  const rows = list.props.children;
+  assert.deepEqual(Array.from(rows, row => row.key), ['2024', '2023', '2022']);
+  assert.equal(rows[2].props.accessibilityState.selected, true);
+  const offsets = [];
+  list.props.ref.current = { scrollTo: ({ y }) => offsets.push(y) };
+  rows[2].props.onLayout({ nativeEvent: { layout: { y: 152 } } });
+  sheet.props.onShow();
+  assert.equal(offsets.at(-1), 152);
+  rows[1].props.onPress();
+  assert.deepEqual(selected, [2023]);
 });

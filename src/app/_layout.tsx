@@ -101,6 +101,7 @@ function AppStack() {
             <Stack.Screen name="index" />
             <Stack.Screen name="compose" options={{ presentation: 'modal', animation: 'slide_from_bottom', gestureEnabled: false }} />
             <Stack.Screen name="entry/[id]" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="related/[id]" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="history/[id]" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="memories" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="time-capsules" options={{ animation: 'slide_from_right' }} />
@@ -131,6 +132,7 @@ function AppStack() {
             <Stack.Screen name="sleep-log" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="sleep-log/history" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="sleep-log/stats" options={{ animation: 'slide_from_right' }} />
+            <Stack.Screen name="sleep-log/missing" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="location/[name]" options={{ animation: 'slide_from_right' }} />
           </Stack>
         </>;

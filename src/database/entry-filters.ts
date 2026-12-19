@@ -22,7 +22,10 @@ export function appendCursor(where: string[], params: Params, cursor: EntryPageC
 // A bare timestamp column lets SQLite seek into idx_entries_occurred_at.
 // Pad UTC bounds for offsets in older imports, then check exact instants.
 // Local midnight can move by an hour across a daylight-saving transition.
-export function appendDateRange(where: string[], params: Params, start: string, end: string) {
+export function appendDateRange(
+  where: string[], params: Params, start: string, end: string,
+  column: 'e.occurred_at' | 'f.created_at' = 'e.occurred_at',
+) {
   const from = Date.parse(start);
   const to = Date.parse(end);
   if (Number.isFinite(from) && Number.isFinite(to) && /^\d{4}-/.test(start) && /^\d{4}-/.test(end)) {
@@ -30,11 +33,11 @@ export function appendDateRange(where: string[], params: Params, start: string, 
     const low = new Date(from - dayMs).toISOString();
     const high = new Date(to + 2 * dayMs).toISOString();
     if (low.length === 24 && high.length === 24) {
-      where.push('e.occurred_at >= ? AND e.occurred_at < ?');
+      where.push(`${column} >= ? AND ${column} < ?`);
       params.push(low.slice(0, 10), high.slice(0, 10));
     }
   }
-  where.push('julianday(e.occurred_at) >= julianday(?) AND julianday(e.occurred_at) < julianday(?)');
+  where.push(`julianday(${column}) >= julianday(?) AND julianday(${column}) < julianday(?)`);
   params.push(start, end);
 }
 

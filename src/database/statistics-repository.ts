@@ -1,11 +1,15 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-export type StatisticsPeriod = 'week' | 'month' | 'year';
+import {
+  getStatisticsRange, journalCharacters, statisticsFilter, statisticsWindow,
+  type StatisticsPeriod, type StatisticsRange,
+} from './statistics-range.ts';
 
-export type StatisticsRange = {
-  start: string;
-  end: string;
-};
+export { getStatisticsRange, type StatisticsPeriod, type StatisticsRange };
+export {
+  getAnnualHighlights, getAnnualReviewMoments,
+  type AnnualHighlights, type AnnualMonthMoment, type AnnualReviewMoment,
+} from './annual-highlights.ts';
 
 export type StatisticsTotals = {
   entries: number;
@@ -40,15 +44,6 @@ export type StatisticsHeatmapDay = {
 };
 
 export type StatisticsYearOption = { year: number; count: number };
-export type AnnualReviewMoment = {
-  id: string;
-  label: '年初一刻' | '影像最多' | '最长记录';
-  content: string;
-  occurredAt: string;
-  characters: number;
-  media: number;
-};
-
 export type StatisticsHighlights = {
   totalCharacters: number;
   latestWritingTime: string | null;
@@ -74,6 +69,7 @@ export type StatisticsSnapshot = {
   };
   highlights: StatisticsHighlights;
   trend: StatisticsTrendItem[];
+  daily?: StatisticsHeatmapDay[];
 };
 
 export type StatisticsMetricComparison = {
@@ -89,7 +85,7 @@ export type StatisticsOverview = {
   comparison: Record<keyof StatisticsTotals, StatisticsMetricComparison>;
 };
 
-type TotalRow = StatisticsTotals & {
+type TotalRow = Pick<StatisticsTotals, 'tags' | 'locations' | 'moods'> & {
   uniqueTags: number;
   uniqueLocations: number;
   uniqueMoods: number;
@@ -97,11 +93,11 @@ type TotalRow = StatisticsTotals & {
 type RankingRow = { label: string; count: number };
 type TrendRow = { bucket: string; count: number };
 type HighlightSummaryRow = {
+  longestAt: string | null;
+  longestCharacters: number | null;
   totalCharacters: number;
   latestWritingTime: string | null;
 };
-type BusiestDayRow = { key: string; count: number };
-type LongestEntryRow = { occurredAt: string; characters: number };
 
 const TOTAL_KEYS: (keyof StatisticsTotals)[] = [
   'entries',
@@ -111,40 +107,6 @@ const TOTAL_KEYS: (keyof StatisticsTotals)[] = [
   'locations',
   'moods',
 ];
-
-function startOfLocalDay(value: Date) {
-  const result = new Date(value);
-  result.setHours(0, 0, 0, 0);
-  return result;
-}
-
-export function getStatisticsRange(
-  period: StatisticsPeriod,
-  anchor: Date = new Date(),
-  offset = 0,
-): StatisticsRange {
-  if (!Number.isInteger(offset)) {
-    throw new Error('统计周期偏移量必须是整数');
-  }
-  const start = startOfLocalDay(anchor);
-  if (period === 'week') {
-    const mondayOffset = (start.getDay() + 6) % 7;
-    start.setDate(start.getDate() - mondayOffset + offset * 7);
-  } else if (period === 'month') {
-    start.setDate(1);
-    start.setMonth(start.getMonth() + offset);
-  } else {
-    start.setMonth(0, 1);
-    start.setFullYear(start.getFullYear() + offset);
-  }
-
-  const end = new Date(start);
-  if (period === 'week') end.setDate(end.getDate() + 7);
-  else if (period === 'month') end.setMonth(end.getMonth() + 1);
-  else end.setFullYear(end.getFullYear() + 1);
-
-  return { start: start.toISOString(), end: end.toISOString() };
-}
 
 function getTrendKeys(period: StatisticsPeriod, range: StatisticsRange) {
   const keys: string[] = [];
@@ -180,8 +142,8 @@ async function getSnapshot(
   range: StatisticsRange,
   rankingLimit: number,
 ): Promise<StatisticsSnapshot> {
-  const bucketFormat = period === 'year' ? '%Y-%m' : '%Y-%m-%d';
-  const params = [range.start, range.end] as const;
+  const { where, params } = statisticsFilter(range);
+  const follow = statisticsFilter(range, true);
 
   const [
     totalRow,
@@ -189,69 +151,35 @@ async function getSnapshot(
     locationRows,
     moodRows,
     highlightSummaryRow,
-    busiestDayRow,
-    longestEntryRow,
-    entryTrendRows,
-    entryMediaTrendRows,
-    followUpTrendRows,
-    followUpMediaTrendRows,
+    entryDays,
+    replyDays,
   ] = await Promise.all([
     db.getFirstAsync<TotalRow>(
-      `SELECT
-        (SELECT COUNT(*) FROM entries e
-          WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?) AS entries,
-        ((SELECT COUNT(*) FROM entry_images i
-          INNER JOIN entries e ON e.id = i.entry_id
-          WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?)
-        + (SELECT COUNT(*) FROM follow_up_images i
-          INNER JOIN follow_ups f ON f.id = i.follow_up_id
-          INNER JOIN entries e ON e.id = f.entry_id
-          WHERE e.deleted_at IS NULL AND f.deleted_at IS NULL
-            AND f.created_at >= ? AND f.created_at < ?)) AS media,
-        (SELECT COUNT(*) FROM follow_ups f
-          INNER JOIN entries e ON e.id = f.entry_id
-          WHERE e.deleted_at IS NULL AND f.deleted_at IS NULL
-            AND f.created_at >= ? AND f.created_at < ?) AS followUps,
-        (SELECT COUNT(*) FROM entry_tags t
-          INNER JOIN entries e ON e.id = t.entry_id
-          WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?) AS tags,
-        (SELECT COUNT(*) FROM entries e
-          WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
-            AND e.location_name IS NOT NULL AND TRIM(e.location_name) != '') AS locations,
-        (SELECT COUNT(*) FROM entries e
-          WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
-            AND e.mood IS NOT NULL AND TRIM(e.mood) != '') AS moods,
-        (SELECT COUNT(DISTINCT t.label) FROM entry_tags t
-          INNER JOIN entries e ON e.id = t.entry_id
-          WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?) AS uniqueTags,
-        (SELECT COUNT(DISTINCT e.location_name) FROM entries e
-          WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
-            AND e.location_name IS NOT NULL AND TRIM(e.location_name) != '') AS uniqueLocations,
-        (SELECT COUNT(DISTINCT e.mood) FROM entries e
-          WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
-            AND e.mood IS NOT NULL AND TRIM(e.mood) != '') AS uniqueMoods`,
-      range.start, range.end,
-      range.start, range.end,
-      range.start, range.end,
-      range.start, range.end,
-      range.start, range.end,
-      range.start, range.end,
-      range.start, range.end,
-      range.start, range.end,
-      range.start, range.end,
-      range.start, range.end,
+      `WITH records AS MATERIALIZED (
+         SELECT e.id, e.location_name, e.mood FROM entries e WHERE ${where}
+       ), labels AS (
+         SELECT t.label FROM records r JOIN entry_tags t ON t.entry_id = r.id
+       )
+       SELECT (SELECT COUNT(*) FROM labels) AS tags,
+         COUNT(*) FILTER (WHERE TRIM(location_name) <> '') AS locations,
+         COUNT(*) FILTER (WHERE TRIM(mood) <> '') AS moods,
+         (SELECT COUNT(DISTINCT label) FROM labels) AS uniqueTags,
+         COUNT(DISTINCT location_name) FILTER (WHERE TRIM(location_name) <> '') AS uniqueLocations,
+         COUNT(DISTINCT mood) FILTER (WHERE TRIM(mood) <> '') AS uniqueMoods
+       FROM records`,
+      ...params,
     ),
     db.getAllAsync<RankingRow>(
       `SELECT t.label, COUNT(*) AS count
        FROM entry_tags t INNER JOIN entries e ON e.id = t.entry_id
-       WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
+       WHERE ${where}
        GROUP BY t.label ORDER BY count DESC, t.label COLLATE NOCASE LIMIT ?`,
       ...params, rankingLimit,
     ),
     db.getAllAsync<RankingRow>(
       `SELECT e.location_name AS label, COUNT(*) AS count
        FROM entries e
-       WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
+       WHERE ${where}
          AND e.location_name IS NOT NULL AND TRIM(e.location_name) != ''
        GROUP BY e.location_name ORDER BY count DESC, label COLLATE NOCASE LIMIT ?`,
       ...params, rankingLimit,
@@ -259,79 +187,65 @@ async function getSnapshot(
     db.getAllAsync<RankingRow>(
       `SELECT e.mood AS label, COUNT(*) AS count
        FROM entries e
-       WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
+       WHERE ${where}
          AND e.mood IS NOT NULL AND TRIM(e.mood) != ''
        GROUP BY e.mood ORDER BY count DESC, label COLLATE NOCASE LIMIT ?`,
       ...params, rankingLimit,
     ),
     db.getFirstAsync<HighlightSummaryRow>(
-      `SELECT
-        COALESCE(SUM(LENGTH(e.content)), 0) AS totalCharacters,
-        MAX(strftime('%H:%M', e.created_at, 'localtime')) AS latestWritingTime
-       FROM entries e
-       WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?`,
+      `WITH counts AS MATERIALIZED (
+         SELECT e.id, e.occurred_at, e.created_at, ${journalCharacters} AS characters
+         FROM entries e WHERE ${where}
+       ), longest AS (
+         SELECT occurred_at, characters FROM counts WHERE characters > 0
+         ORDER BY characters DESC, julianday(occurred_at), julianday(created_at), id LIMIT 1
+       )
+       SELECT COALESCE(SUM(characters), 0) AS totalCharacters,
+         MAX(strftime('%H:%M', created_at, 'localtime')) AS latestWritingTime,
+         (SELECT occurred_at FROM longest) AS longestAt,
+         (SELECT characters FROM longest) AS longestCharacters
+       FROM counts`,
       ...params,
     ),
-    db.getFirstAsync<BusiestDayRow>(
-      `SELECT strftime('%Y-%m-%d', e.occurred_at, 'localtime') AS key, COUNT(*) AS count
-       FROM entries e
-       WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
-       GROUP BY key ORDER BY count DESC, key ASC LIMIT 1`,
+    db.getAllAsync<TrendRow & { media: number }>(
+      `SELECT date(e.occurred_at, 'localtime') AS bucket, COUNT(*) AS count,
+         SUM((SELECT COUNT(*) FROM entry_images i WHERE i.entry_id = e.id)) AS media
+       FROM entries e WHERE ${where} GROUP BY bucket ORDER BY bucket`,
       ...params,
     ),
-    db.getFirstAsync<LongestEntryRow>(
-      `SELECT e.occurred_at AS occurredAt, LENGTH(e.content) AS characters
-       FROM entries e
-       WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
-       ORDER BY characters DESC, e.occurred_at ASC LIMIT 1`,
-      ...params,
-    ),
-    db.getAllAsync<TrendRow>(
-      `SELECT strftime('${bucketFormat}', e.occurred_at, 'localtime') AS bucket, COUNT(*) AS count
-       FROM entries e
-       WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
-       GROUP BY bucket ORDER BY bucket`,
-      ...params,
-    ),
-    db.getAllAsync<TrendRow>(
-      `SELECT strftime('${bucketFormat}', e.occurred_at, 'localtime') AS bucket, COUNT(*) AS count
-       FROM entry_images i INNER JOIN entries e ON e.id = i.entry_id
-       WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
-       GROUP BY bucket ORDER BY bucket`,
-      ...params,
-    ),
-    db.getAllAsync<TrendRow>(
-      `SELECT strftime('${bucketFormat}', f.created_at, 'localtime') AS bucket, COUNT(*) AS count
-       FROM follow_ups f INNER JOIN entries e ON e.id = f.entry_id
-       WHERE e.deleted_at IS NULL AND f.deleted_at IS NULL
-         AND f.created_at >= ? AND f.created_at < ?
-       GROUP BY bucket ORDER BY bucket`,
-      ...params,
-    ),
-    db.getAllAsync<TrendRow>(
-      `SELECT strftime('${bucketFormat}', f.created_at, 'localtime') AS bucket, COUNT(*) AS count
-       FROM follow_up_images i
-       INNER JOIN follow_ups f ON f.id = i.follow_up_id
-       INNER JOIN entries e ON e.id = f.entry_id
-       WHERE e.deleted_at IS NULL AND f.deleted_at IS NULL
-         AND f.created_at >= ? AND f.created_at < ?
-       GROUP BY bucket ORDER BY bucket`,
-      ...params,
+    db.getAllAsync<TrendRow & { media: number }>(
+      `SELECT date(f.created_at, 'localtime') AS bucket, COUNT(*) AS count,
+         SUM((SELECT COUNT(*) FROM follow_up_images i WHERE i.follow_up_id = f.id)) AS media
+       FROM follow_ups f JOIN entries e ON e.id = f.entry_id
+       WHERE ${follow.where} GROUP BY bucket ORDER BY bucket`,
+      ...follow.params,
     ),
   ]);
 
+  // One row per local day feeds counts, the heatmap, busiest day and trend.
+  // Fill the whole calendar even when the current year ends at today's cutoff.
+  const calendar = period === 'year' ? getStatisticsRange('year', new Date(range.start)) : range;
+  const trend = getTrendKeys(period, calendar).map(key => ({ key, entries: 0, media: 0, followUps: 0 }));
+  const buckets = new Map(trend.map(item => [item.key, item]));
   const totals: StatisticsTotals = {
-    entries: Number(totalRow?.entries ?? 0),
-    media: Number(totalRow?.media ?? 0),
-    followUps: Number(totalRow?.followUps ?? 0),
+    entries: 0, media: 0, followUps: 0,
     tags: Number(totalRow?.tags ?? 0),
     locations: Number(totalRow?.locations ?? 0),
     moods: Number(totalRow?.moods ?? 0),
   };
-  const entryTrend = mapTrend(entryTrendRows);
-  const entryMediaTrend = mapTrend(entryMediaTrendRows);
-  const followUpTrend = mapTrend(followUpTrendRows);
-  const followUpMediaTrend = mapTrend(followUpMediaTrendRows);
+  let busiestDay: StatisticsHeatmapDay | null = null;
+  for (const metric of ['entries', 'followUps'] as const) {
+    for (const { bucket, count, media } of metric === 'entries' ? entryDays : replyDays) {
+      totals[metric] += count;
+      totals.media += media;
+      const item = buckets.get(period === 'year' ? bucket.slice(0, 7) : bucket);
+      if (item) {
+        item[metric] += count;
+        item.media += media;
+      }
+      if (metric === 'entries' && count > (busiestDay?.count ?? 0)) busiestDay = { key: bucket, count };
+    }
+  }
 
   return {
     period,
@@ -350,23 +264,22 @@ async function getSnapshot(
     highlights: {
       totalCharacters: Number(highlightSummaryRow?.totalCharacters ?? 0),
       latestWritingTime: highlightSummaryRow?.latestWritingTime ?? null,
-      busiestDay: busiestDayRow
-        ? { key: busiestDayRow.key, count: Number(busiestDayRow.count) }
-        : null,
-      longestEntry: longestEntryRow
+      busiestDay,
+      longestEntry: highlightSummaryRow?.longestAt
         ? {
-          occurredAt: longestEntryRow.occurredAt,
-          characters: Number(longestEntryRow.characters),
+          occurredAt: highlightSummaryRow.longestAt,
+          characters: Number(highlightSummaryRow.longestCharacters),
         }
         : null,
     },
-    trend: getTrendKeys(period, range).map((key) => ({
-      key,
-      entries: entryTrend.get(key) ?? 0,
-      media: (entryMediaTrend.get(key) ?? 0) + (followUpMediaTrend.get(key) ?? 0),
-      followUps: followUpTrend.get(key) ?? 0,
-    })),
+    trend,
+    ...(period === 'year' ? { daily: heatmapDays(entryDays, calendar) } : {}),
   };
+}
+
+function heatmapDays(rows: TrendRow[], calendar: StatisticsRange) {
+  const counts = mapTrend(rows);
+  return getTrendKeys('month', calendar).map(key => ({ key, count: counts.get(key) ?? 0 }));
 }
 
 function compareTotals(current: StatisticsTotals, previous: StatisticsTotals) {
@@ -389,11 +302,13 @@ export async function getStatisticsOverview(
     period: StatisticsPeriod;
     anchor?: Date;
     rankingLimit?: number;
+    asOf?: Date;
   },
 ): Promise<StatisticsOverview> {
   const rankingLimit = Math.max(1, Math.min(options.rankingLimit ?? 8, 50));
-  const currentRange = getStatisticsRange(options.period, options.anchor, 0);
-  const previousRange = getStatisticsRange(options.period, options.anchor, -1);
+  const anchor = options.anchor ?? options.asOf ?? new Date();
+  const currentRange = statisticsWindow(options.period, anchor, 0, options.asOf);
+  const previousRange = statisticsWindow(options.period, anchor, -1, options.asOf);
   const [current, previous] = await Promise.all([
     getSnapshot(db, options.period, currentRange, rankingLimit),
     getSnapshot(db, options.period, previousRange, rankingLimit),
@@ -408,31 +323,30 @@ export async function getStatisticsOverview(
 export async function getStatisticsYearHeatmap(
   db: SQLiteDatabase,
   anchor: Date = new Date(),
+  asOf?: Date,
 ): Promise<StatisticsHeatmapDay[]> {
-  const range = getStatisticsRange('year', anchor);
+  const { where, params } = statisticsFilter(statisticsWindow('year', anchor, 0, asOf));
   const rows = await db.getAllAsync<TrendRow>(
     `SELECT strftime('%Y-%m-%d', e.occurred_at, 'localtime') AS bucket, COUNT(*) AS count
      FROM entries e
-     WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
+     WHERE ${where}
      GROUP BY bucket ORDER BY bucket`,
-    range.start,
-    range.end,
+    ...params,
   );
-  const counts = mapTrend(rows);
-  return getTrendKeys('month', range).map((key) => ({
-    key,
-    count: counts.get(key) ?? 0,
-  }));
+  return heatmapDays(rows, getStatisticsRange('year', anchor));
 }
 
-export async function getStatisticsYearOptions(db: SQLiteDatabase): Promise<StatisticsYearOption[]> {
+export async function getStatisticsYearOptions(db: SQLiteDatabase, asOf?: Date): Promise<StatisticsYearOption[]> {
+  const cutoff = asOf ? statisticsWindow('year', asOf, 0, asOf).end : null;
   const rows = await db.getAllAsync<{ year: string; count: number }>(
     `SELECT strftime('%Y', e.occurred_at, 'localtime') AS year, COUNT(*) AS count
      FROM entries e WHERE e.deleted_at IS NULL
-     GROUP BY year ORDER BY year ASC`,
+     ${cutoff ? 'AND julianday(e.occurred_at) < julianday(?)' : ''}
+     GROUP BY year HAVING year IS NOT NULL ORDER BY year ASC`,
+    cutoff ? [cutoff] : [],
   );
   const counts = new Map(rows.map((row) => [Number(row.year), Number(row.count)]));
-  const currentYear = new Date().getFullYear();
+  const currentYear = (asOf ?? new Date()).getFullYear();
   const recordedYears = [...counts.keys()].filter(Number.isFinite);
   const first = Math.min(currentYear, ...recordedYears);
   const last = Math.max(currentYear, ...recordedYears);
@@ -440,36 +354,4 @@ export async function getStatisticsYearOptions(db: SQLiteDatabase): Promise<Stat
     const year = first + index;
     return { year, count: counts.get(year) ?? 0 };
   });
-}
-
-export async function getAnnualReviewMoments(
-  db: SQLiteDatabase,
-  anchor: Date = new Date(),
-): Promise<AnnualReviewMoment[]> {
-  const range = getStatisticsRange('year', anchor);
-  const rows = await db.getAllAsync<{
-    id: string; content: string; occurredAt: string; characters: number; media: number;
-  }>(
-    `SELECT e.id, e.content, e.occurred_at AS occurredAt, LENGTH(e.content) AS characters,
-      ((SELECT COUNT(*) FROM entry_images i WHERE i.entry_id = e.id)
-       + (SELECT COUNT(*) FROM follow_up_images fi
-          INNER JOIN follow_ups f ON f.id = fi.follow_up_id
-          WHERE f.entry_id = e.id AND f.deleted_at IS NULL)) AS media
-     FROM entries e
-     WHERE e.deleted_at IS NULL AND e.occurred_at >= ? AND e.occurred_at < ?
-     ORDER BY e.occurred_at ASC, e.created_at ASC`,
-    range.start,
-    range.end,
-  );
-  if (!rows.length) return [];
-  const selected: AnnualReviewMoment[] = [];
-  const add = (row: (typeof rows)[number] | undefined, label: AnnualReviewMoment['label']) => {
-    if (!row || selected.some((item) => item.id === row.id)) return;
-    selected.push({ ...row, characters: Number(row.characters), media: Number(row.media), label });
-  };
-  add(rows[0], '年初一刻');
-  const mediaRichest = [...rows].sort((a, b) => Number(b.media) - Number(a.media) || b.occurredAt.localeCompare(a.occurredAt))[0];
-  add(Number(mediaRichest?.media) > 0 ? mediaRichest : undefined, '影像最多');
-  add([...rows].sort((a, b) => Number(b.characters) - Number(a.characters) || a.occurredAt.localeCompare(b.occurredAt))[0], '最长记录');
-  return selected;
 }

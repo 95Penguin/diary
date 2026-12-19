@@ -7,7 +7,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
  * migrated in production: data from those builds must first be exported by the
  * old build and restored through the validated ZIP backup flow.
  */
-export const DATABASE_VERSION = 22;
+export const DATABASE_VERSION = 23;
 export const DATABASE_BASELINE_VERSION = 13;
 
 const SEARCH_INDEX_SCHEMA = `
@@ -431,6 +431,18 @@ const MIGRATION_21_TO_22 = `
   );
 `;
 
+const MIGRATION_22_TO_23 = `
+  CREATE TABLE entry_links (
+    left_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    right_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    PRIMARY KEY (left_id, right_id),
+    CHECK (left_id < right_id)
+  );
+  CREATE INDEX idx_entry_links_right ON entry_links(right_id, left_id);
+`;
+
 export async function migrateDatabase(db: SQLiteDatabase) {
   await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   const result = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
@@ -450,7 +462,7 @@ export async function migrateDatabase(db: SQLiteDatabase) {
   try {
     if (currentVersion === 0) {
       await db.execAsync(BASELINE_SCHEMA);
-    } else if (currentVersion >= 13 && currentVersion <= 21) {
+    } else if (currentVersion >= DATABASE_BASELINE_VERSION && currentVersion <= 22) {
       if (currentVersion === 13) await db.execAsync(MIGRATION_13_TO_14);
       if (currentVersion <= 14) await db.execAsync(MIGRATION_14_TO_15);
       if (currentVersion <= 15) await db.execAsync(MIGRATION_15_TO_16);
@@ -462,7 +474,8 @@ export async function migrateDatabase(db: SQLiteDatabase) {
       throw new Error(`没有可用的数据库迁移路径：${currentVersion} → ${DATABASE_VERSION}`);
     }
     if (currentVersion <= 20) await db.execAsync(MIGRATION_20_TO_21);
-    await db.execAsync(MIGRATION_21_TO_22);
+    if (currentVersion <= 21) await db.execAsync(MIGRATION_21_TO_22);
+    await db.execAsync(MIGRATION_22_TO_23);
     await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}; COMMIT`);
   } catch (error) {
     try {

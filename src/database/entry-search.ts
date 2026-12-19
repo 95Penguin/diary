@@ -1,10 +1,11 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type { SearchResult, SearchResultSummary } from '@/domain/journal';
 import { appendCursor, appendDateRange, appendFilters, type EntryListFilters, type EntryPageCursor } from './entry-filters.ts';
+import { appendLinkCandidateFilter } from './entry-links.ts';
 import { attachFollowUps, type EntryRow } from './entry-rows.ts';
 
-export async function countEntriesMatchingFilters(db: SQLiteDatabase, filters: EntryListFilters = {}, query = '') {
-  const { where, params } = searchConditions(query.trim(), filters);
+export async function countEntriesMatchingFilters(db: SQLiteDatabase, filters: EntryListFilters = {}, query = '', linkTo?: string) {
+  const { where, params } = searchConditions(query.trim(), filters, undefined, linkTo);
   const row = await db.getFirstAsync<{ count: number }>(
     `SELECT COUNT(*) AS count FROM entries e WHERE ${where.join(' AND ')}`,
     params,
@@ -12,10 +13,17 @@ export async function countEntriesMatchingFilters(db: SQLiteDatabase, filters: E
   return row?.count ?? 0;
 }
 
-function searchConditions(keyword: string, filters: EntryListFilters = {}, range?: { start: string; end: string }) {
+function searchConditions(keyword: string, filters: EntryListFilters = {}, range?: { start: string; end: string }, linkTo?: string) {
   const where = ['e.deleted_at IS NULL'];
   const params: (string | number)[] = [];
   appendFilters(where, params, filters);
+  if (linkTo) {
+    appendLinkCandidateFilter(where, params, linkTo);
+    // A suppressed entry can still be found deliberately, never suggested by default.
+    if (!keyword && !Object.values(filters).some(Boolean)) {
+      where.push('NOT EXISTS (SELECT 1 FROM memory_suppressed_entries s WHERE s.entry_id = e.id)');
+    }
+  }
   if (range) appendDateRange(where, params, range.start, range.end);
   const like = `%${keyword.replace(/[\\%_]/g, '\\$&')}%`;
   if (keyword) {
@@ -35,14 +43,16 @@ function searchConditions(keyword: string, filters: EntryListFilters = {}, range
 export async function searchEntrySummaries(
   db: SQLiteDatabase,
   query: string,
-  options: { filters?: EntryListFilters; range?: { start: string; end: string }; limit?: number; cursor?: EntryPageCursor | null; offset?: number } = {},
+  options: { linkTo?: string; filters?: EntryListFilters; range?: { start: string; end: string }; limit?: number; cursor?: EntryPageCursor | null; offset?: number } = {},
 ): Promise<{ results: SearchResultSummary[]; hasMore: boolean; nextCursor: EntryPageCursor | null }> {
   const keyword = query.trim();
-  if (!keyword && !options.range && !Object.values(options.filters ?? {}).some(Boolean)) return { results: [], hasMore: false, nextCursor: null };
-  const { where, params, like } = searchConditions(keyword, options.filters, options.range);
+  if (!options.linkTo && !keyword && !options.range && !Object.values(options.filters ?? {}).some(Boolean)) return { results: [], hasMore: false, nextCursor: null };
+  const { where, params, like } = searchConditions(keyword, options.filters, options.range, options.linkTo);
   const limit = Math.max(1, Math.min(options.limit ?? 20, 50));
   if (options.cursor) appendCursor(where, params, options.cursor, 'older');
   const offset = options.cursor ? 0 : Math.max(0, options.offset ?? 0);
+  // Browsing unfiltered candidates only needs a bounded preview. Keyword hits may occur later.
+  const content = options.linkTo && !keyword ? 'SUBSTR(e.content, 1, 500)' : 'e.content';
   const matchColumns = keyword ? `
     (SELECT f.id FROM follow_ups f WHERE f.entry_id = e.id AND f.deleted_at IS NULL AND f.content LIKE ? ESCAPE '\\' ORDER BY f.created_at, f.id LIMIT 1) AS matching_follow_up_id,
     (SELECT f.content FROM follow_ups f WHERE f.entry_id = e.id AND f.deleted_at IS NULL AND f.content LIKE ? ESCAPE '\\' ORDER BY f.created_at, f.id LIMIT 1) AS matching_follow_up,
@@ -52,7 +62,7 @@ export async function searchEntrySummaries(
     id: string; content: string; occurred_at: string; created_at: string; location_name: string | null; favorited_at: string | null; media_count: number;
     matching_follow_up_id?: string; matching_follow_up?: string; matching_tag?: string;
   }>(`
-    SELECT e.id, e.content, e.occurred_at, e.created_at, e.location_name, e.favorited_at, ${matchColumns}
+    SELECT e.id, ${content} AS content, e.occurred_at, e.created_at, e.location_name, e.favorited_at, ${matchColumns}
       (SELECT COUNT(*) FROM entry_images i WHERE i.entry_id = e.id) +
       (SELECT COUNT(*) FROM follow_ups f JOIN follow_up_images i ON f.id = i.follow_up_id
         WHERE f.entry_id = e.id AND f.deleted_at IS NULL) AS media_count

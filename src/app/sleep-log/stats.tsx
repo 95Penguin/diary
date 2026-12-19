@@ -1,233 +1,119 @@
-import { LoadError, PageLoading } from '@/components/empty-state';
-import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Modal } from '@/components/ui/modal';
-import { router, useFocusEffect, type Href } from 'expo-router';
-import { SymbolView } from 'expo-symbols';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { getSleepRecordBounds, getSleepRecordMonthCounts, listSleepRecords, sleepNightDate, type SleepRecord } from '@/database/sleep-repository';
-import { localDateKey } from '@/utils/entry-time-range';
+import { LoadError, PageLoading } from '@/components/empty-state';
+import { PeriodTabs } from '@/components/ui/period-tabs';
+import { PageHeader } from '@/components/ui/page-header';
+import { SettingRow, settingsLayout } from '@/components/ui/settings';
+import { SleepTrend } from '@/components/sleep/trend';
+import { SleepMonths, SleepOverview } from '@/components/sleep/overview';
+import { SleepPeriodPicker } from '@/components/sleep/period-picker';
+import { getSleepRecordBounds, getSleepRecordMonthCounts, listSleepRecords, type SleepRecord } from '@/database/sleep-repository';
+import { useSleepNight } from '@/hooks/use-sleep-night';
 import { useAppPreferences } from '@/preferences/app-preferences';
-import { colors, fonts, radii, spacing } from '@/theme/tokens';
+import { fonts, radii, spacing } from '@/theme/tokens';
+import { monthKey, recentSleep, shiftNight, sleepClock, sleepReport } from '@/utils/sleep-statistics';
 
-const CLOCK_START = 18 * 60;
-const MONTHS = Array.from({ length: 12 }, (_, index) => index + 1);
-const pad = (value: number) => String(value).padStart(2, '0');
-const monthStart = (year: number, month: number) => `${year}-${pad(month)}-01`;
-const nextMonthStart = (year: number, month: number) => monthStart(month === 12 ? year + 1 : year, month === 12 ? 1 : month + 1);
-
-function localMinutes(value: string) {
-  const date = new Date(value);
-  return date.getHours() * 60 + date.getMinutes();
-}
-
-function clockOffset(value: string) {
-  return (localMinutes(value) - CLOCK_START + 24 * 60) % (24 * 60);
-}
-
-function formatClock(minutes: number | null) {
-  if (minutes === null) return '—';
-  const normalized = ((Math.round(minutes) % (24 * 60)) + 24 * 60) % (24 * 60);
-  return `${String(Math.floor(normalized / 60)).padStart(2, '0')}:${String(normalized % 60).padStart(2, '0')}`;
-}
-
-function averageOffset(records: SleepRecord[]) {
-  if (!records.length) return null;
-  return records.reduce((total, record) => total + clockOffset(record.occurredAt), 0) / records.length;
-}
-
-function averageClock(records: SleepRecord[]) {
-  const average = averageOffset(records);
-  return average === null ? null : (average + CLOCK_START) % (24 * 60);
-}
-
-function periodStart(today: Date, daysBack: number) {
-  const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysBack);
-  return localDateKey(date);
-}
+type Snapshot = {
+  year: number;
+  first: string | null;
+  counts: Record<string, number>;
+  records: SleepRecord[];
+  recent: SleepRecord[];
+};
 
 export default function SleepStatsScreen() {
   const db = useSQLiteContext();
-  const { readingTheme } = useAppPreferences();
-  const [records, setRecords] = useState<SleepRecord[]>([]);
-  const [selectedRecords, setSelectedRecords] = useState<SleepRecord[]>([]);
-  const [previousRecords, setPreviousRecords] = useState<SleepRecord[]>([]);
-  const [monthCounts, setMonthCounts] = useState<Record<string, number>>({});
-  const [firstYear, setFirstYear] = useState(() => new Date().getFullYear());
-  const [selectedYear, setSelectedYear] = useState(() => new Date().getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState(() => new Date().getMonth() + 1);
-  const [pickerVisible, setPickerVisible] = useState(false);
-  const [pickerYear, setPickerYear] = useState(selectedYear);
-  const [pickerMonth, setPickerMonth] = useState(selectedMonth);
-  const [anchorNight, setAnchorNight] = useState(() => sleepNightDate(new Date()));
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [plotWidth, setPlotWidth] = useState(0);
-  const requestId = useRef(0);
+  const { readingTheme: theme } = useAppPreferences();
+  const active = useSleepNight();
+  const latest = active.slice(0, 7);
+  const { year: requested } = useLocalSearchParams<{ year?: string }>();
+  const requestedYear = typeof requested === 'string' && /^[1-9]\d{3}$/.test(requested) && requested <= latest.slice(0, 4) ? requested : null;
+  const [selection, setSelection] = useState<string | null>(() => requestedYear && requestedYear + '-12');
+  const selected = selection && selection < latest ? selection : latest;
+  const year = Number(selected.slice(0, 4));
+  const month = Number(selected.slice(5));
+  const [annual, setAnnual] = useState(!!requestedYear);
+  const [point, setPoint] = useState<string | null>(null);
+  const scroll = useRef<ScrollView>(null);
+  const [data, setData] = useState<Snapshot | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
 
-  const load = useCallback(async () => {
-    const request = ++requestId.current;
-    const today = new Date();
-    const nightKey = sleepNightDate(today);
-    const nightDate = new Date(`${nightKey}T12:00:00`);
-    nightDate.setDate(nightDate.getDate() + 1);
-    setLoading(true);
-    setLoadError(false);
-    try {
-      const previousMonth = new Date(selectedYear, selectedMonth - 2, 1);
-      const [items, monthItems, beforeItems, counts, bounds] = await Promise.all([
-        listSleepRecords(db, periodStart(nightDate, 60), localDateKey(nightDate)),
-        listSleepRecords(db, monthStart(selectedYear, selectedMonth), nextMonthStart(selectedYear, selectedMonth)),
-        listSleepRecords(db, monthStart(previousMonth.getFullYear(), previousMonth.getMonth() + 1), monthStart(selectedYear, selectedMonth)),
-        getSleepRecordMonthCounts(db),
-        getSleepRecordBounds(db),
-      ]);
-      if (request === requestId.current) {
-        setRecords(items);
-        setSelectedRecords(monthItems);
-        setPreviousRecords(beforeItems);
-        setMonthCounts(counts);
-        setFirstYear(bounds?.first_date ? Number(bounds.first_date.slice(0, 4)) : new Date().getFullYear());
-        setAnchorNight(nightKey);
-      }
-    } catch {
-      if (request === requestId.current) setLoadError(true);
-    } finally {
-      if (request === requestId.current) setLoading(false);
+  useFocusEffect(useCallback(() => {
+    void retry;
+    let current = true;
+    setFailed(false);
+    async function load() {
+      try {
+        const [records, recent, counts, bounds] = await Promise.all([
+          listSleepRecords(db, `${year - 1}-01-01`, `${year + 1}-01-01`),
+          listSleepRecords(db, shiftNight(active, -30), shiftNight(active, 1)),
+          getSleepRecordMonthCounts(db),
+          getSleepRecordBounds(db),
+        ]);
+        if (current) setData({ year, records, recent, counts, first: bounds?.first_date ?? null });
+      } catch { if (current) setFailed(true); }
     }
-  }, [db, selectedMonth, selectedYear]);
+    void load();
+    return () => { current = false; };
+  }, [db, active, year, retry]));
 
-  function changeMonth(delta: number) {
-    const next = new Date(selectedYear, selectedMonth - 1 + delta, 1);
-    const now = new Date();
-    if (next.getFullYear() > now.getFullYear() || (next.getFullYear() === now.getFullYear() && next.getMonth() > now.getMonth())) return;
-    setSelectedYear(next.getFullYear()); setSelectedMonth(next.getMonth() + 1);
+  const report = useMemo(() => data?.year === year
+    ? sleepReport(data.records, year, annual ? null : month, active, data.first) : null,
+  [data, year, month, annual, active]);
+  function select(key: string, showYear = annual, focus: string | null = null) {
+    setSelection(key >= latest ? null : key);
+    setAnnual(showYear);
+    setPoint(focus);
+    scroll.current?.scrollTo({ y: 0, animated: false });
   }
+  function openMonth(value: number) { select(monthKey(year, value), false); }
 
-  function openMonthPicker() { setPickerYear(selectedYear); setPickerMonth(selectedMonth); setPickerVisible(true); }
-  function confirmMonthPicker() { setSelectedYear(pickerYear); setSelectedMonth(pickerMonth); setPickerVisible(false); }
-
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
-
-  const summary = useMemo(() => {
-    const today = new Date(`${anchorNight}T12:00:00`);
-    const sevenDayStart = periodStart(today, 6);
-    const thirtyDayStart = periodStart(today, 29);
-    const week = records.filter((record) => record.nightDate >= sevenDayStart && record.nightDate <= anchorNight);
-    const month = records.filter((record) => record.nightDate >= thirtyDayStart && record.nightDate <= anchorNight);
-    const sevenDayAverage = averageClock(week);
-    const thirtyDayAverage = averageClock(month);
-    const previousAverage = averageOffset(previousRecords);
-    const currentAverage = averageOffset(selectedRecords);
-    const difference = currentAverage === null || previousAverage === null ? null : Math.round(currentAverage - previousAverage);
-    const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
-    const trend = Array.from({ length: daysInMonth }, (_, index) => {
-      const key = `${selectedYear}-${pad(selectedMonth)}-${pad(index + 1)}`;
-      const record = selectedRecords.find((item) => item.nightDate === key);
-      return { key, record, value: record ? clockOffset(record.occurredAt) : null };
-    });
-    return { week, month, sevenDayAverage, thirtyDayAverage, difference, trend, selectedAverage: averageClock(selectedRecords) };
-  }, [anchorNight, previousRecords, records, selectedMonth, selectedRecords, selectedYear]);
-
-  const chartRange = useMemo(() => {
-    const values = summary.trend.flatMap((item) => item.value === null ? [] : [item.value]);
-    const low = values.length ? Math.min(...values) : 6 * 60;
-    const high = values.length ? Math.max(...values) : 10 * 60;
-    const center = (low + high) / 2;
-    const span = Math.min(24 * 60, Math.max(8 * 60, high - low + 2 * 60));
-    const start = Math.max(0, Math.min(24 * 60 - span, Math.floor((center - span / 2) / 60) * 60));
-    const end = start + span;
-    return { start, end };
-  }, [summary.trend]);
-
-  const points = useMemo(() => {
-    const height = 72;
-    return summary.trend.map((item, index) => ({
-      ...item,
-      x: summary.trend.length <= 1 ? plotWidth / 2 : (index / (summary.trend.length - 1)) * plotWidth,
-      y: item.value === null ? null : 4 + ((item.value - chartRange.start) / (chartRange.end - chartRange.start)) * (height - 8),
-    }));
-  }, [chartRange, plotWidth, summary.trend]);
-
-  const comparison = summary.difference === null
-    ? selectedRecords.length ? '上月暂无记录可比较' : '本月暂无记录'
-    : Math.abs(summary.difference) < 5
-      ? '与上月接近'
-      : `较上月${summary.difference > 0 ? '推迟' : '提前'} ${Math.abs(summary.difference)} 分钟`;
-
-  return <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
+  return <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: theme.background }]}>
     <PageHeader title="睡眠统计" />
-
-    {loading ? <PageLoading /> : loadError ? <LoadError title="暂时无法读取睡眠记录" onRetry={() => void load()} /> : <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-      <View style={styles.metricRow}>
-        <MetricCard title="近 7 晚平均" value={formatClock(summary.sevenDayAverage)} detail={`${summary.week.length} / 7 晚有记录`} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} />
-        <MetricCard title="近 30 晚平均" value={formatClock(summary.thirtyDayAverage)} detail={`${summary.month.length} / 30 晚有记录`} backgroundColor={readingTheme.surface} textColor={readingTheme.text} secondaryColor={readingTheme.secondary} />
-      </View>
-
-      <View style={styles.monthNav}>
-        <Pressable accessibilityRole="button" accessibilityLabel="上一个月" onPress={() => changeMonth(-1)} style={[styles.monthArrow, { backgroundColor: readingTheme.surface }]}><Text style={[styles.monthArrowText, { color: readingTheme.accent }]}>‹</Text></Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="选择统计月份" onPress={openMonthPicker} style={styles.monthSelect}><Text style={[styles.monthTitle, { color: readingTheme.text }]}>{selectedYear}年{selectedMonth}月</Text></Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="下一个月" disabled={selectedYear === new Date().getFullYear() && selectedMonth === new Date().getMonth() + 1} onPress={() => changeMonth(1)} style={[styles.monthArrow, { backgroundColor: readingTheme.surface }, selectedYear === new Date().getFullYear() && selectedMonth === new Date().getMonth() + 1 && styles.disabled]}><Text style={[styles.monthArrowText, { color: readingTheme.accent }]}>›</Text></Pressable>
-      </View>
-
-      <View style={[styles.chartCard, { backgroundColor: readingTheme.surface }]}>
-        <View style={styles.chartHeader}><Text style={[styles.chartTitle, { color: readingTheme.text }]}>{selectedRecords.length ? `${selectedRecords.length} 晚 · 平均 ${formatClock(summary.selectedAverage)}` : '入睡时间'}</Text>{selectedRecords.length ? <Text style={[styles.chartNote, { color: readingTheme.secondary }]}>{comparison}</Text> : null}</View>
-        {selectedRecords.length ? <View style={styles.chartBody}>
-          <View style={styles.axisLabels}>{[0, 0.25, 0.5, 0.75, 1].map((ratio) => <Text key={ratio} style={[styles.axisLabel, { color: readingTheme.secondary }]}>{formatClock(CLOCK_START + chartRange.start + (chartRange.end - chartRange.start) * ratio)}</Text>)}</View>
-          <View style={styles.plot} onLayout={(event) => setPlotWidth(Math.max(0, event.nativeEvent.layout.width))}>
-            {[0, 1, 2, 3, 4].map((line) => <View key={line} style={[styles.gridLine, { top: 4 + line * 16, backgroundColor: readingTheme.border }]} />)}
-            {points.slice(0, -1).map((point, index) => {
-              const next = points[index + 1];
-              if (point.y === null || next.y === null) return null;
-              const dx = next.x - point.x;
-              const dy = next.y - point.y;
-              return <View key={`${point.key}-line`} style={[styles.line, { left: point.x, top: point.y, width: Math.sqrt(dx * dx + dy * dy), backgroundColor: readingTheme.accent, transform: [{ rotateZ: `${Math.atan2(dy, dx)}rad` }] }]} />;
+    {failed ? <LoadError title="暂时无法读取睡眠记录" onRetry={() => setRetry(value => value + 1)} />
+      : !data || !report ? <PageLoading /> : <ScrollView ref={scroll} contentContainerStyle={settingsLayout.content} showsVerticalScrollIndicator={false}>
+        <View style={styles.header}>
+          <View style={styles.metrics}>
+            {[7, 30].map(days => {
+              const stats = recentSleep(data.recent, active, days);
+              return <View key={days} style={[styles.metric, { backgroundColor: theme.surface }]}>
+                <Text style={[styles.small, { color: theme.secondary }]}>近 {days} 晚平均</Text>
+                <Text style={[styles.value, { color: theme.text }]}>{sleepClock(stats.average)}</Text>
+                <Text style={[styles.small, { color: theme.secondary }]}>{stats.count} / {days} 晚有记录</Text>
+              </View>;
             })}
-            {points.map((point) => point.y === null ? null : <View key={point.key} accessibilityLabel={`${point.key} ${formatClock(point.record ? localMinutes(point.record.occurredAt) : null)}`} style={[styles.point, { backgroundColor: readingTheme.accent, left: point.x - 3, top: point.y - 3, borderColor: readingTheme.surface }]} />)}
           </View>
-        </View> : <Text style={[styles.emptyText, { color: readingTheme.secondary }]}>这个月还没有记录</Text>}
-        {selectedRecords.length ? <View style={styles.dateLabels}><Text style={[styles.dateLabel, { color: readingTheme.secondary }]}>1 日</Text><Text style={[styles.dateLabel, { color: readingTheme.secondary }]}>月中</Text><Text style={[styles.dateLabel, { color: readingTheme.secondary }]}>{summary.trend.length} 日</Text></View> : null}
-      </View>
-
-      <Pressable accessibilityRole="button" onPress={() => router.push(`/sleep-log/history?year=${selectedYear}&month=${selectedMonth}` as Href)} style={[styles.historyLink, { backgroundColor: readingTheme.surface }]}><Text style={[styles.historyLinkText, { color: readingTheme.accent }]}>查看本月记录</Text><SymbolView name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }} size={16} tintColor={readingTheme.accent} /></Pressable>
-    </ScrollView>}
-
-    <Modal transparent animationType="fade" visible={pickerVisible} onRequestClose={() => setPickerVisible(false)}>
-      <Pressable style={styles.overlay} onPress={() => setPickerVisible(false)}>
-        <Pressable style={[styles.pickerCard, { backgroundColor: readingTheme.surface }]} onPress={(event) => event.stopPropagation()}>
-          <Text style={[styles.pickerTitle, { color: readingTheme.text }]}>选择年月</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.yearStrip}>{Array.from({ length: Math.max(1, new Date().getFullYear() - firstYear + 1) }, (_, index) => new Date().getFullYear() - index).map((item) => <Pressable key={item} onPress={() => { setPickerYear(item); if (item === new Date().getFullYear() && pickerMonth > new Date().getMonth() + 1) setPickerMonth(new Date().getMonth() + 1); }} style={[styles.yearChip, { backgroundColor: readingTheme.background }, pickerYear === item && styles.chipActive]}><Text style={[styles.yearText, { color: pickerYear === item ? '#FFF' : readingTheme.text }]}>{item}</Text></Pressable>)}</ScrollView>
-          <View style={styles.monthGrid}>{MONTHS.map((item) => {
-            const future = pickerYear === new Date().getFullYear() && item > new Date().getMonth() + 1;
-            const selected = pickerMonth === item;
-            const count = monthCounts[`${pickerYear}-${pad(item)}`] ?? 0;
-            return <Pressable key={item} accessibilityRole="button" accessibilityLabel={`${pickerYear}年${item}月，${count}晚有记录`} disabled={future} onPress={() => setPickerMonth(item)} style={[styles.monthChip, { backgroundColor: readingTheme.background }, selected && styles.chipActive, future && styles.disabled]}><Text style={[styles.monthText, { color: selected ? '#FFF' : readingTheme.text }]}>{item}月</Text>{count ? <View style={[styles.monthDot, { backgroundColor: selected ? '#FFF' : colors.primary }]} /> : null}</Pressable>;
-          })}</View>
-          <View style={styles.pickerActions}><Pressable onPress={() => setPickerVisible(false)} style={styles.pickerCancel}><Text style={[styles.pickerCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable><Pressable onPress={confirmMonthPicker} style={styles.pickerConfirm}><Text style={styles.pickerConfirmText}>查看</Text></Pressable></View>
-        </Pressable>
-      </Pressable>
-    </Modal>
+          <PeriodTabs options={[{ value: 'month', label: '月度统计' }, { value: 'year', label: '年度统计' }]}
+            selected={annual ? 'year' : 'month'} onSelect={value => select(selected, value === 'year')} />
+          <SleepPeriodPicker selected={selected} annual={annual} latest={latest} first={data.first?.slice(0, 7) ?? null}
+            counts={data.counts} onSelect={key => select(key)} />
+          <SleepTrend report={report} annual={annual} selected={point} onSelect={setPoint} />
+        </View>
+        <SleepOverview report={report} annual={annual} onMonth={openMonth} onNight={key => select(key.slice(0, 7), false, key)} />
+        <View style={[settingsLayout.group, styles.links]}>
+          {!!data.first && data.first <= report.end && data.first < active && report.start < active && <SettingRow title="未记录日期"
+            description={report.gaps.length ? `缺少 ${report.gaps.length} 晚，点按查看并补记` : '已结束的夜晚均有记录'}
+            route={`/sleep-log/missing?start=${report.start}&end=${report.end}` as Href} />}
+          {!annual && <SettingRow title="查看本月记录" route={`/sleep-log/history?year=${year}&month=${month}` as Href} />}
+        </View>
+        {annual && <SleepMonths report={report} active={active} onMonth={openMonth} />}
+        {report.current.count > 0 && <Text style={[styles.note, { color: theme.secondary }]}>
+          入睡时间按中午 12 点划分，凌晨归入前一晚。作息波动为入睡时间的标准差，越小表示越规律。
+        </Text>}
+      </ScrollView>}
   </SafeAreaView>;
 }
 
-function MetricCard({ title, value, detail, backgroundColor, textColor, secondaryColor }: { title: string; value: string; detail: string; backgroundColor: string; textColor: string; secondaryColor: string }) {
-  return <View style={[styles.metricCard, { backgroundColor }]}>
-    <Text style={[styles.metricTitle, { color: secondaryColor }]}>{title}</Text>
-    <Text style={[styles.metricValue, { color: textColor }]}>{value}</Text>
-    <Text style={[styles.metricDetail, { color: secondaryColor }]}>{detail}</Text>
-  </View>;
-}
-
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
-
-  content: { paddingHorizontal: spacing.xl, paddingTop: spacing.md, paddingBottom: 28, gap: spacing.md },
-  metricRow: { flexDirection: 'row', gap: spacing.sm }, metricCard: { flex: 1, minWidth: 0, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radii.lg }, metricTitle: { fontSize: 10 }, metricValue: { marginTop: 2, fontFamily: fonts.serif, fontSize: 21, fontWeight: '600', fontVariant: ['tabular-nums'] }, metricDetail: { marginTop: 1, fontSize: 10 },
-  monthNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, monthArrow: { width: 34, height: 34, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center' }, monthArrowText: { color: colors.primary, fontSize: 23, lineHeight: 26 }, monthSelect: { minHeight: 36, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md }, monthTitle: { fontFamily: fonts.serif, fontSize: 16, fontWeight: '600' }, disabled: { opacity: 0.35 },
-  chartCard: { padding: spacing.md, borderRadius: radii.lg }, chartHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.sm }, chartTitle: { fontSize: 12, fontWeight: '700' }, chartNote: { flexShrink: 1, fontSize: 10, textAlign: 'right' }, chartBody: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }, axisLabels: { height: 72, justifyContent: 'space-between' }, axisLabel: { fontSize: 10, lineHeight: 12 }, plot: { flex: 1, height: 72, position: 'relative' }, gridLine: { position: 'absolute', left: 0, right: 0, height: StyleSheet.hairlineWidth }, line: { position: 'absolute', height: 1.5, transformOrigin: 'left center' }, point: { position: 'absolute', width: 6, height: 6, borderRadius: 3, borderWidth: 1 }, dateLabels: { flexDirection: 'row', justifyContent: 'space-between', marginLeft: 44, marginTop: spacing.xs }, dateLabel: { fontSize: 10 }, emptyText: { paddingVertical: spacing.lg, fontSize: 11 },
-  historyLink: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderRadius: radii.lg }, historyLinkText: { color: colors.primary, fontSize: 11, fontWeight: '600' },
-  overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.xl, backgroundColor: colors.overlay }, pickerCard: { width: '100%', maxWidth: 390, borderRadius: radii.lg, padding: spacing.lg }, pickerTitle: { textAlign: 'center', fontFamily: fonts.serif, fontSize: 16, fontWeight: '600' }, yearStrip: { gap: spacing.sm, paddingVertical: spacing.md }, yearChip: { minWidth: 58, minHeight: 34, paddingHorizontal: spacing.md, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center' }, chipActive: { backgroundColor: colors.primary }, yearText: { fontSize: 11, fontWeight: '600' }, monthGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, justifyContent: 'space-between' }, monthChip: { width: '22%', minHeight: 38, alignItems: 'center', justifyContent: 'center', borderRadius: radii.md }, monthText: { fontSize: 11 }, monthDot: { position: 'absolute', bottom: 4, width: 4, height: 4, borderRadius: 2 }, pickerActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm, marginTop: spacing.sm }, pickerCancel: { minHeight: 40, paddingHorizontal: spacing.md, alignItems: 'center', justifyContent: 'center' }, pickerCancelText: { fontSize: 12 }, pickerConfirm: { minHeight: 40, paddingHorizontal: spacing.lg, borderRadius: radii.pill, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }, pickerConfirmText: { color: '#FFF', fontSize: 12, fontWeight: '700' },
+  safe: { flex: 1 }, header: { gap: spacing.md },
+  metrics: { flexDirection: 'row', gap: spacing.sm },
+  metric: { flex: 1, minWidth: 0, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radii.lg },
+  small: { fontSize: 10 },
+  value: { marginVertical: 2, fontFamily: fonts.serif, fontSize: 21, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  links: { marginTop: spacing.lg }, note: { marginTop: spacing.md, fontSize: 10, lineHeight: 16 },
 });

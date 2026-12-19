@@ -1,36 +1,45 @@
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
 
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { useAppPreferences } from '@/preferences/app-preferences';
 
-export function EntryActionModal({ visible, onClose, onEdit, onDelete, onHistory, onShare }: { visible: boolean; onClose: () => void; onEdit: () => void; onDelete: () => void | Promise<void>; onHistory?: () => void; onShare?: () => void }) {
+export function EntryActionModal({ visible, onClose, onEdit, onDelete, onHistory, onShare, onRelated }: { visible: boolean; onClose: () => void; onEdit: () => void; onDelete: () => void | Promise<void>; onHistory?: () => void; onShare?: () => void; onRelated?: () => void }) {
   const { readingTheme } = useAppPreferences();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   function close() { setConfirmingDelete(false); onClose(); }
   function edit() { setConfirmingDelete(false); onEdit(); }
-  function history() { setConfirmingDelete(false); onHistory?.(); }
-  function share() { setConfirmingDelete(false); onShare?.(); }
+  const actions = [
+    { label: '关联记录', onPress: onRelated },
+    { label: '编辑历史', onPress: onHistory },
+    { label: '生成分享卡片', onPress: onShare },
+  ].filter(action => action.onPress);
   async function remove() { await onDelete(); setConfirmingDelete(false); }
 
   return <Modal visible={visible} transparent animationType="fade" onRequestClose={close}>
-    <Pressable accessibilityRole="button" accessibilityLabel="关闭记录操作" onPress={close} style={styles.overlay}>
-      <Pressable accessibilityRole="none" onPress={(event) => event.stopPropagation()} style={[styles.card, { backgroundColor: readingTheme.background }]}>
-        <Text style={[styles.title, { color: readingTheme.text }]}>{confirmingDelete ? '将这条记录移入回收站？' : '记录操作'}</Text>
-        {confirmingDelete ? <Text style={[styles.message, { color: readingTheme.secondary }]}>记录会移入回收站，并保留 30 天</Text> : null}
-        {!confirmingDelete && onHistory ? <Pressable onPress={history} style={({ pressed }) => [styles.historyButton, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}><Text style={[styles.historyText, { color: readingTheme.secondary }]}>编辑历史</Text><Text style={styles.historyArrow}>›</Text></Pressable> : null}
-        {!confirmingDelete && onShare ? <Pressable onPress={share} style={({ pressed }) => [styles.historyButton, styles.secondaryAction, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}><Text style={[styles.historyText, { color: readingTheme.secondary }]}>生成分享卡片</Text><Text style={styles.historyArrow}>›</Text></Pressable> : null}
-        <View style={styles.buttons}>
-          {confirmingDelete ? <>
-            <Pressable onPress={() => setConfirmingDelete(false)} style={({ pressed }) => [styles.button, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}><Text style={[styles.cancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable>
-            <Pressable onPress={() => void remove()} style={({ pressed }) => [styles.button, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}><Text style={styles.dangerText}>移入回收站</Text></Pressable>
-          </> : <>
-            <Pressable onPress={edit} style={({ pressed }) => [styles.button, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}><Text style={styles.primaryText}>编辑</Text></Pressable>
-            <Pressable onPress={() => setConfirmingDelete(true)} style={({ pressed }) => [styles.button, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}><Text style={styles.dangerText}>移入回收站</Text></Pressable>
-          </>}
-        </View>
-        {!confirmingDelete ? <Pressable onPress={close} style={styles.cancel}><Text style={[styles.cancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable> : null}
+    <Pressable accessible={false} accessibilityLabel="关闭记录操作" onPress={close} style={styles.overlay}>
+      <Pressable accessible={false} accessibilityViewIsModal onPress={(event) => event.stopPropagation()} style={[styles.card, { backgroundColor: readingTheme.background }]}>
+        <ScrollView style={styles.scroll}>
+          <Text accessibilityRole="header" style={[styles.title, { color: readingTheme.text }]}>{confirmingDelete ? '将这条记录移入回收站？' : '记录操作'}</Text>
+          {confirmingDelete ? <Text style={[styles.message, { color: readingTheme.secondary }]}>记录会移入回收站，并保留 30 天</Text> : null}
+          {!confirmingDelete && actions.map(({ label, onPress }, index) =>
+            <Pressable key={label} accessibilityRole="button" onPress={onPress}
+              style={({ pressed }) => [styles.historyButton, index > 0 && styles.secondaryAction, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}>
+              <Text style={[styles.historyText, { color: readingTheme.text }]}>{label}</Text>
+              <Text style={[styles.historyArrow, { color: readingTheme.accent }]}>›</Text>
+            </Pressable>)}
+          <View style={styles.buttons}>
+            {confirmingDelete ? <>
+              <Pressable onPress={() => setConfirmingDelete(false)} style={({ pressed }) => [styles.button, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}><Text style={[styles.cancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable>
+              <Pressable onPress={() => void remove()} style={({ pressed }) => [styles.button, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}><Text style={[styles.dangerText, { color: readingTheme.danger }]}>移入回收站</Text></Pressable>
+            </> : <>
+              <Pressable onPress={edit} style={({ pressed }) => [styles.button, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}><Text style={[styles.primaryText, { color: readingTheme.accent }]}>编辑</Text></Pressable>
+              <Pressable onPress={() => setConfirmingDelete(true)} style={({ pressed }) => [styles.button, { backgroundColor: readingTheme.surface }, pressed && styles.pressed]}><Text style={[styles.dangerText, { color: readingTheme.danger }]}>移入回收站</Text></Pressable>
+            </>}
+          </View>
+          {!confirmingDelete ? <Pressable onPress={close} style={styles.cancel}><Text style={[styles.cancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable> : null}
+        </ScrollView>
       </Pressable>
     </Pressable>
   </Modal>;
@@ -38,7 +47,8 @@ export function EntryActionModal({ visible, onClose, onEdit, onDelete, onHistory
 
 const styles = StyleSheet.create({
   overlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xxl, backgroundColor: colors.overlay },
-  card: { width: '100%', maxWidth: 300, padding: spacing.xl, borderRadius: radii.lg, backgroundColor: colors.background },
+  scroll: { flexGrow: 0 },
+  card: { maxHeight: '94%', width: '100%', maxWidth: 300, padding: spacing.xl, borderRadius: radii.lg, backgroundColor: colors.background },
   title: { color: colors.text, fontFamily: fonts.serif, fontSize: 18, lineHeight: 26, fontWeight: '600', textAlign: 'center', includeFontPadding: false },
   message: { marginTop: spacing.sm, color: colors.textFaint, fontSize: 11, textAlign: 'center' },
   historyButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.lg, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radii.md, backgroundColor: colors.surfaceMuted }, historyText: { color: colors.textSecondary, fontSize: 12, fontWeight: '600' }, historyArrow: { color: colors.primary, fontSize: 20 },

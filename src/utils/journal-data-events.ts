@@ -1,4 +1,4 @@
-export type JournalDataDomain = 'entries' | 'metadata' | 'media' | 'drafts';
+export type JournalDataDomain = 'entries' | 'metadata' | 'media' | 'drafts' | 'links' | 'sleep';
 
 type JournalDataListener = (domains: ReadonlySet<JournalDataDomain>) => void;
 

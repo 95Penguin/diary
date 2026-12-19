@@ -144,6 +144,55 @@ test('plain archives and encrypted drafts survive inspection, snapshots and rest
   await assert.rejects(api.inspectZipBackupFile(archive.uri, password), /invalid-backup/);
 });
 
+test('manual links and removals survive plain and encrypted ZIPs with and without drafts', { skip: !has7zip }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'shishi-links-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  const { api, File } = bridge(root);
+  const db = createTestDatabase();
+  t.after(() => db.close());
+  await migrateDatabase(db);
+  const stamp = '2026-10-15T06:20:00.000Z';
+  for (const id of ['a', 'b', 'c']) {
+    await db.runAsync('INSERT INTO entries(id, content, occurred_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+      id, '测试 ' + id, stamp, stamp, stamp);
+  }
+  await db.runAsync("INSERT INTO entry_links VALUES ('a','b',?,0),('a','c',?,1)", stamp, stamp);
+  await saveDraft(db, { id: 'draft', content: '未发布', tags: [], weather: null, mood: null, images: [],
+    latitude: null, longitude: null, locationName: null, occurredAt: stamp, updatedAt: stamp });
+  const modules = {
+    'expo-file-system': { File }, './backup-zip': api, './backup-drafts': drafts,
+    '@/database/journal-repository': { createJournalExport },
+  };
+  const helpers = {};
+  const source = readFileSync(new URL('../src/utils/verified-backup.ts', import.meta.url), 'utf8');
+  vm.runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, { exports: helpers, Error, require: id => modules[id] });
+
+  for (const includeDrafts of [false, true]) {
+    const target = createTestDatabase();
+    t.after(() => target.close());
+    await migrateDatabase(target);
+    const password = includeDrafts ? 'test-links-password' : undefined;
+    const archive = await helpers.verifiedBackup(db, undefined, { includeDrafts, password });
+    const { backup } = await api.materializeZipBackupFile(archive.uri, undefined, password);
+    assert.equal(backup.version, 18);
+    assert.equal(backup.drafts?.length ?? 0, Number(includeDrafts));
+    assert.equal((await importJournalBackup(target, backup)).updatedEntryLinks, 2);
+    assert.deepEqual((await createJournalExport(target)).entryLinks, [
+      { leftId: 'a', rightId: 'b', updatedAt: stamp, deleted: false },
+      { leftId: 'a', rightId: 'c', updatedAt: stamp, deleted: true },
+    ]);
+  }
+  const inspect = api.inspectZipBackupFile;
+  api.inspectZipBackupFile = async (...args) => {
+    const result = await inspect(...args);
+    result.entryLinks[1].deleted = false;
+    return result;
+  };
+  await assert.rejects(helpers.verifiedBackup(db, undefined, { includeDrafts: false }), /backup-verification-failed/);
+});
+
 test('50k entries and a >32 MiB manifest survive real ZIP export, inspection and restore staging', { skip: !has7zip }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'shishi-large-'));
   t.after(() => rmSync(root, { recursive: true }));

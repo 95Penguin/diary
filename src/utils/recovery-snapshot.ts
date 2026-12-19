@@ -17,7 +17,7 @@ export function isSleepOnlyBackup(backup: JournalBackup) {
   const hasOtherData = backup.drafts?.length || backup.entries.length || backup.followUps.length || backup.tags.length
     || backup.images.length || backup.followUpImages?.length || backup.timeCapsules?.length
     || backup.timeCapsuleReplies?.length || backup.timeCapsuleImages?.length || backup.versions?.length
-    || backup.suppressedMemoryEntryIds?.length || backup.timePixelCategories?.length
+    || backup.suppressedMemoryEntryIds?.length || backup.entryLinks?.length || backup.timePixelCategories?.length
     || backup.timePixelRanges?.length || backup.mediaMetadata?.length || backup.timePixelSettings
     || backup.journalTemplates || backup.appPreferences || hasCatalogData;
   return !hasOtherData && Boolean(backup.sleepRecords?.length || backup.sleepRecordDeletions?.length);

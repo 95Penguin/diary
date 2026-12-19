@@ -3,12 +3,14 @@ import test from 'node:test';
 
 import { migrateDatabase } from '../src/database/migrate.ts';
 import {
+  getAnnualHighlights,
   getAnnualReviewMoments,
   getStatisticsOverview,
   getStatisticsRange,
   getStatisticsYearOptions,
   getStatisticsYearHeatmap,
 } from '../src/database/statistics-repository.ts';
+import { countJournalCharacters } from '../src/utils/text.ts';
 import { createTestDatabase } from './sqlite-test-adapter.mjs';
 
 function localIso(year, month, day, hour = 12) {
@@ -237,4 +239,196 @@ test('annual review selects distinct representative moments', async (t) => {
     ['first', '年初一刻'], ['media-rich', '影像最多'], ['longest', '最长记录'],
   ]);
   assert.equal(new Set(moments.map((item) => item.id)).size, moments.length);
+});
+
+test('monthly picks prioritize favorites, then media, then length, and use one stable first thumbnail', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  const anchor = new Date(2026, 6, 1);
+  const insert = (id, month, content) => insertEntry(db, { id, occurredAt: localIso(2026, month, 1), content });
+  await insert('photo', 1, '照片');
+  await insert('favorite', 1, '短');
+  await insert('media', 2, '');
+  await insert('long', 2, '很长很长的二月');
+  await insert('c', 3, '很长很长的三月');
+  await insert('b', 3, '很长很长的三月');
+  await insert('a', 3, '小');
+  await insert('reply-photo', 4, '四月');
+  await insert('reply-deleted', 4, '删除的后续');
+  await db.execAsync(`
+    UPDATE entries SET favorited_at = created_at WHERE id = 'favorite';
+    INSERT INTO entry_images (id, entry_id, uri, created_at, sort_order) VALUES
+      ('1','photo','file:///1','2026',0), ('2','media','file:///2','2026',2),
+      ('4','media','file:///4','2026',1), ('3','media','file:///3','2026',1);
+    UPDATE entry_images SET media_type = 'video', duration = 12, thumbnail_uri = 'file:///cover' WHERE id = '3';
+    INSERT INTO follow_ups (id, entry_id, content, created_at, updated_at, deleted_at) VALUES
+      ('f','reply-photo','','2026-04-02','2026-04-02',NULL),
+      ('g','reply-deleted','','2026-04-02','2026-04-02','2026-04-03');
+    INSERT INTO follow_up_images (id, follow_up_id, uri, created_at) VALUES
+      ('f1','f','file:///5','2026'), ('g1','g','file:///6','2026');
+  `);
+  const { months, moments } = await getAnnualHighlights(db, anchor);
+  assert.deepEqual(months.map(m => [m.key, m.id, m.favorite, m.media]), [
+    ['2026-01', 'favorite', true, 0], ['2026-02', 'media', false, 3],
+    ['2026-03', 'b', false, 0], ['2026-04', 'reply-photo', false, 1],
+  ]);
+  assert.deepEqual(months[1].thumbnail, {
+    mediaType: 'video', uri: 'file:///3', duration: 12, pairedVideoUri: null, thumbnailUri: 'file:///cover',
+  });
+  assert.equal(months[3].thumbnail, null);
+  assert.equal(moments.find(m => m.label === '影像最多').id, 'media');
+  assert.deepEqual(await getAnnualReviewMoments(db, anchor), moments);
+  assert.deepEqual(await getAnnualHighlights(db, new Date(2023, 0)), { months: [], moments: [] });
+});
+
+test('later follow-up photos cannot change a past annual review or reach a partial-year preview', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  const anchor = new Date(2026, 0, 1);
+  await insertEntry(db, { id: 'a', content: '今天', occurredAt: localIso(2026, 1, 1) });
+  for (const year of [2026, 2027]) {
+    const date = localIso(year, 2, 1);
+    await db.runAsync('INSERT INTO follow_ups(id,entry_id,content,created_at,updated_at) VALUES (?,?,?,?,?)',
+      'f' + year, 'a', '后续', date, date);
+    await db.runAsync('INSERT INTO follow_up_images(id,follow_up_id,uri,created_at) VALUES (?,?,?,?)',
+      'i' + year, 'f' + year, 'file:///1', date);
+  }
+  const partial = await getAnnualHighlights(db, anchor, anchor);
+  assert.equal(partial.months[0].media, 0);
+  assert.equal(partial.moments[0].media, 0);
+  assert.equal((await getAnnualHighlights(db, anchor)).moments[0].media, 1);
+});
+
+test('hidden and deleted entries cannot surface as monthly or representative moments', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  const anchor = new Date(2026, 0, 1);
+  await insertEntry(db, { id: 'hidden', content: '隐藏的最长日记', occurredAt: localIso(2026, 1, 1) });
+  await insertEntry(db, { id: 'trash', occurredAt: localIso(2026, 1, 2), deletedAt: localIso(2026, 1, 5) });
+  await insertEntry(db, { id: 'visible', content: '可见', occurredAt: localIso(2026, 2, 2) });
+  await db.execAsync(`
+    INSERT INTO memory_suppressed_entries VALUES ('hidden', '2026');
+    UPDATE entries SET favorited_at = created_at WHERE id <> 'visible';
+    INSERT INTO entry_images (id, entry_id, uri, created_at) VALUES ('1','hidden','file:///hidden','2026');
+  `);
+  const { months, moments } = await getAnnualHighlights(db, anchor);
+  assert.deepEqual(moments.map(m => [m.id, m.label]), [['visible', '年初一刻']]);
+  assert.deepEqual(months.map(m => m.id), ['visible']);
+  const { current } = await getStatisticsOverview(db, { period: 'year', anchor });
+  assert.equal(current.totals.entries, 2);
+  assert.equal(current.totals.media, 1);
+  assert.equal(current.highlights.totalCharacters, 9);
+});
+
+test('statistics agree with detail character counts and do not promote whitespace-only text', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  const anchor = new Date(2026, 0, 1);
+  const whitespace = ' \r\n\t\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+  await insertEntry(db, { id: 'blank', content: whitespace.repeat(4), occurredAt: localIso(2026, 1, 1) });
+  await insertEntry(db, { id: 'empty', content: '', occurredAt: localIso(2026, 1, 2) });
+  const { current } = await getStatisticsOverview(db, { period: 'year', anchor });
+  assert.equal(current.highlights.totalCharacters, 0);
+  assert.equal(current.highlights.longestEntry, null);
+  assert.ok((await getAnnualReviewMoments(db, anchor)).every(m => m.label !== '最长记录'));
+  const content = '青山' + whitespace + '🌳🙂';
+  const plain = '🍃 放 假\n';
+  await insertEntry(db, { id: 'unicode', content, occurredAt: localIso(2026, 1, 3) });
+  await insertEntry(db, { id: 'plain', content: plain, occurredAt: localIso(2026, 1, 4) });
+  const { highlights } = (await getStatisticsOverview(db, { period: 'year', anchor })).current;
+  assert.equal(highlights.totalCharacters, countJournalCharacters(content + plain));
+  assert.equal(highlights.longestEntry.characters, countJournalCharacters(content));
+  const { months, moments } = await getAnnualHighlights(db, anchor);
+  assert.equal(months[0].id, 'unicode');
+  assert.equal(moments.find(m => m.label === '最长记录').characters, countJournalCharacters(content));
+});
+
+test('year-to-date compares through the same local day, including Feb 29, while keeping full chart axes', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  const anchor = new Date(2024, 0, 1);
+  const asOf = new Date(2024, 1, 29, 9);
+  for (const [id, date] of [
+    ['prev', localIso(2023, 2, 28, 23)], ['later-prev', localIso(2023, 3, 1, 0)],
+    ['leap', localIso(2024, 2, 29, 23)], ['future', localIso(2024, 3, 1, 0)],
+    ['next', localIso(2025, 1, 1)],
+  ]) await insertEntry(db, { id, occurredAt: date });
+  const { current, previous, comparison } = await getStatisticsOverview(db, { period: 'year', anchor, asOf });
+  assert.equal(current.range.end, localIso(2024, 3, 1, 0));
+  assert.equal(previous.range.end, localIso(2023, 3, 1, 0));
+  assert.deepEqual(comparison.entries, { current: 1, previous: 1, difference: 0, percentChange: 0 });
+  assert.equal(current.trend.length, 12);
+  assert.equal(current.trend[1].entries, 1);
+  assert.equal(current.trend[2].entries, 0);
+  const map = await getStatisticsYearHeatmap(db, anchor, asOf);
+  assert.equal(map.length, 366);
+  assert.deepEqual(current.daily, map);
+  assert.deepEqual(map.filter(d => d.count), [{ key: '2024-02-29', count: 1 }]);
+  assert.deepEqual((await getAnnualHighlights(db, anchor, asOf)).months.map(m => m.id), ['leap']);
+  assert.deepEqual(await getStatisticsYearOptions(db, asOf), [{ year: 2023, count: 2 }, { year: 2024, count: 1 }]);
+  assert.equal((await getStatisticsOverview(db, { period: 'year', anchor })).current.totals.entries, 2);
+  const old = await getStatisticsOverview(db, { period: 'year', anchor: new Date(2023, 3), asOf });
+  assert.equal(old.current.totals.entries, 2);
+});
+
+test('offset imports belong to the same local period for totals, rankings, calendar, moments and follow-ups', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  const anchor = new Date(2026, 0, 1);
+  function withOffset(stamp, hours) {
+    const shifted = new Date(Date.parse(stamp) + hours * 3600000).toISOString().slice(0, -1);
+    return shifted + (hours > 0 ? '+' : '-') + Math.abs(hours) + ':00';
+  }
+  const start = localIso(2026, 1, 1, 0);
+  const stamps = [
+    ['start', withOffset(start, -12)],
+    ['earliest-other', withOffset(localIso(2026, 1, 1, 1), -12)],
+    ['before', withOffset(localIso(2025, 12, 31, 23), 14)],
+    ['month-end', withOffset(localIso(2026, 1, 31, 23), 14)],
+    ['february', withOffset(localIso(2026, 2, 1, 0), -12)],
+    ['end', withOffset(localIso(2026, 12, 31, 23), 14)],
+    ['next-year', withOffset(localIso(2027, 1, 1, 0), -12)],
+  ];
+  for (const [id, date] of stamps) {
+    await insertEntry(db, { id, occurredAt: date, mood: '晴', location: '家' });
+    await db.runAsync('INSERT INTO entry_tags (entry_id, label) VALUES (?, ?)', id, '日常');
+    await db.runAsync('INSERT INTO follow_ups(id,entry_id,content,created_at,updated_at) VALUES (?,?,?,?,?)', id, 'start', '后续', date, date);
+    await db.runAsync('INSERT INTO entry_images(id,entry_id,uri,created_at) VALUES (?,?,?,?)', id, id, 'file:///1', date);
+    await db.runAsync('INSERT INTO follow_up_images(id,follow_up_id,uri,created_at) VALUES (?,?,?,?)', id, id, 'file:///2', date);
+  }
+  for (const [period, n] of [['month', 3], ['year', 5]]) {
+    const { current } = await getStatisticsOverview(db, { period, anchor });
+    assert.deepEqual(current.totals, { entries: n, tags: n, moods: n, locations: n, followUps: n, media: n * 2 });
+    for (const ranking of Object.values(current.rankings)) assert.equal(ranking[0].count, n);
+    for (const key of ['entries', 'media', 'followUps']) {
+      assert.equal(current.trend.reduce((total, day) => total + day[key], 0), current.totals[key]);
+    }
+  }
+  const { months, moments } = await getAnnualHighlights(db, anchor);
+  assert.deepEqual(months.map(m => m.key), ['2026-01', '2026-02', '2026-12']);
+  assert.equal(moments[0].id, 'start');
+  assert.equal((await getStatisticsYearHeatmap(db, anchor)).reduce((total, day) => total + day.count, 0), 5);
+});
+
+test('a large year only transfers bounded previews of the selected entries', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  await db.runAsync(`
+    WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 1200)
+    INSERT INTO entries(id,content,occurred_at,created_at,updated_at)
+    SELECT printf('%04d',n), ?, printf('2026-%02d-15T12:00:00Z', n%12+1), '2026-01-01', '2026-01-01'
+    FROM seq
+  `, '🍃'.repeat(500));
+  const results = [];
+  const query = db.getAllAsync;
+  db.getAllAsync = async (...args) => {
+    const rows = await query(...args);
+    results.push(...rows);
+    return rows;
+  };
+  const { months, moments } = await getAnnualHighlights(db, new Date(2026, 6));
+  assert.equal(months.length, 12);
+  assert.equal(moments[0].characters, 500);
+  assert.ok(results.length <= 15);
+  assert.ok(results.every(row => row.content === '🍃'.repeat(160)));
 });

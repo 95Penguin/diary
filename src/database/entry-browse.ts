@@ -7,7 +7,7 @@ import { attachFollowUps, attachTimelineSummaries, type EntryRow } from './entry
 export type EntryPage = { entries: Entry[]; nextCursor: EntryPageCursor | null };
 export type EntryMonthIndexItem = { key: string; count: number };
 
-const CARD_COLUMNS = `e.id, SUBSTR(e.content, 1, 500) AS content, e.occurred_at, e.created_at, e.updated_at,
+export const CARD_COLUMNS = `e.id, SUBSTR(e.content, 1, 500) AS content, e.occurred_at, e.created_at, e.updated_at,
   e.mood, e.weather, e.favorited_at, e.location_name, e.latitude, e.longitude`;
 
 // Existing repository callers get complete entries unless they explicitly request previews.
@@ -15,6 +15,9 @@ const fullEntry = { columns: 'e.*', attach: attachFollowUps };
 const cardPreview = { columns: CARD_COLUMNS, attach: attachTimelineSummaries };
 
 type PageOptions = { limit?: number; cursor?: EntryPageCursor | null; filter?: EntryListFilter; filters?: EntryListFilters };
+
+export const TIMELINE_PAGE_SIZE = 30;
+export const TIMELINE_MEMORY_WINDOW = TIMELINE_PAGE_SIZE * 6;
 
 export function listEntryPage(db: SQLiteDatabase, options: PageOptions = {}) {
   return timelinePage(db, options, 'older');
@@ -24,13 +27,34 @@ export function listNewerEntryPage(db: SQLiteDatabase, options: PageOptions & { 
   return timelinePage(db, options, 'newer');
 }
 
-async function timelinePage(db: SQLiteDatabase, options: PageOptions, direction: 'older' | 'newer'): Promise<EntryPage> {
-  const limit = Math.max(1, Math.min(options.limit ?? 30, 100));
+// A detail can lead to edits on other entries. Re-read the loaded range, including
+// its original first row, even if that row has since been deleted or moved.
+export async function refreshTimelineWindow(db: SQLiteDatabase, options: {
+  first: EntryPageCursor | null; size: number; filters?: EntryListFilters;
+}) {
+  const { first, size, filters } = options;
+  const optionsForWindow = { cursor: first, limit: Math.max(TIMELINE_PAGE_SIZE, size), filters };
+  const page = await timelinePage(db, optionsForWindow, 'older', 'window');
+  if (!first || page.entries.length) return { ...page, hasNewer: Boolean(first) };
+
+  // The very last matching rows disappeared. Stay next to the old window.
+  const newer = await timelinePage(db, optionsForWindow, 'newer', 'window');
+  return { entries: newer.entries, nextCursor: null, hasNewer: Boolean(newer.nextCursor) };
+}
+
+async function timelinePage(db: SQLiteDatabase, options: PageOptions, direction: 'older' | 'newer', mode: 'page' | 'window' = 'page'): Promise<EntryPage> {
+  const maximum = mode === 'window' ? TIMELINE_MEMORY_WINDOW : 100;
+  const limit = Math.max(1, Math.min(options.limit ?? TIMELINE_PAGE_SIZE, maximum));
   const where = ['e.deleted_at IS NULL'];
   const params: (string | number)[] = [];
   appendEntryFilter(where, params, options.filter);
   appendFilters(where, params, options.filters);
-  if (options.cursor) appendCursor(where, params, options.cursor, direction);
+  if (options.cursor) {
+    if (mode === 'window' && direction === 'older') {
+      where.push('(e.occurred_at, e.created_at, e.id) <= (?, ?, ?)');
+      params.push(options.cursor.occurredAt, options.cursor.createdAt, options.cursor.id);
+    } else appendCursor(where, params, options.cursor, direction);
+  }
   const order = direction === 'older' ? 'DESC' : 'ASC';
   const rows = await db.getAllAsync<EntryRow>(
     `SELECT ${CARD_COLUMNS} FROM entries e WHERE ${where.join(' AND ')}

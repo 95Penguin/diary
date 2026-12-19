@@ -1,4 +1,5 @@
 import type { JournalBackup } from '@/domain/journal';
+import { validateEntryLinks } from './backup-entry-links.ts';
 import { parseJournalTemplateSettings } from './journal-templates.ts';
 import { EARLIEST_TIME_PIXEL_YEAR, isTimePixelDate } from './time-pixels.ts';
 
@@ -45,9 +46,9 @@ export function parseJournalBackup(contents: string): JournalBackup {
   try { value = JSON.parse(contents); } catch { throw new Error('invalid-json'); }
   if (!value || typeof value !== 'object') throw new Error('invalid-backup');
   const backup = value as Partial<JournalBackup>;
-  if (backup.format !== 'shishi-journal' || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].some((version) => backup.version === version)) throw new Error('unsupported-backup');
+  if (backup.format !== 'shishi-journal' || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].some((version) => backup.version === version)) throw new Error('unsupported-backup');
   if (!Array.isArray(backup.entries) || !Array.isArray(backup.followUps) || !Array.isArray(backup.tags) || !Array.isArray(backup.images)) throw new Error('invalid-backup');
-  if (backup.version === 17) {
+  if (backup.version === 17 || (backup.version === 18 && backup.drafts !== undefined)) {
     const drafts = backup.drafts;
     if (!Array.isArray(drafts) || !drafts.every((draft, index) =>
       draft && isString(draft.id) && Boolean(draft.id.trim()) && isString(draft.content)
@@ -172,6 +173,7 @@ export function parseJournalBackup(contents: string): JournalBackup {
   }
   if (new Set(timePixelCategoryNames).size !== timePixelCategoryNames.length) throw new Error('invalid-backup');
   const entryIds = new Set(entries.map((item) => item.id));
+  validateEntryLinks(backup, entryIds);
   const followUpIds = new Set(followUps.map((item) => item.id));
   const capsuleIds = new Set(capsules.map((item) => item.id));
   const imageIds = new Set(images.map((item) => item.id));

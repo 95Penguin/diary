@@ -1,6 +1,6 @@
 import { PageLoading } from '@/components/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, InteractionManager, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -18,8 +18,10 @@ import { CompactPillButton } from '@/components/ui/buttons';
 import { BottomSheet } from '@/components/ui/bottom-sheet';
 import { useJournalDataRevision } from '@/hooks/use-journal-data-revision';
 import { formatTime } from '@/utils/date';
-import { encodeEntryDateRange, localDateKey } from '@/utils/entry-time-range';
-import { buildMemoryInsights, buildHeatmapGrid, type MemoryMetric } from '@/utils/memory-insights';
+import { viewRecords } from '@/components/annual/record-search';
+import { YearHeatmap } from '@/components/annual/year-heatmap';
+import { YearPickerSheet } from '@/components/annual/year-picker-sheet';
+import { buildMemoryInsights, type MemoryMetric } from '@/utils/memory-insights';
 import { pickUnseenMemoryId } from '@/utils/memory-shuffle';
 
 type Attribute = 'tag' | 'location' | 'mood';
@@ -27,10 +29,6 @@ type MemoryMode = 'random' | 'today' | 'month' | 'yearWeek' | Attribute;
 const attributeTitles = { tag: '标签', location: '地点', mood: '心情' };
 function isAttribute(mode: string): mode is Attribute {
   return mode === 'tag' || mode === 'location' || mode === 'mood';
-}
-
-function viewRecords(start: Date, end = start) {
-  router.push({ pathname: '/search', params: { time: encodeEntryDateRange(localDateKey(start), localDateKey(end)) } });
 }
 
 const modes: { value: MemoryMode; label: string }[] = [
@@ -78,7 +76,6 @@ export default function MemoriesScreen() {
   const [mode, setMode] = useState<MemoryMode>('random');
   const [yearPickerVisible, setYearPickerVisible] = useState(false);
   const loadedRevision = useRef<number | null>(null);
-  const yearListRef = useRef<ScrollView>(null);
   const [hideTarget, setHideTarget] = useState<string | null>(null);
   const [pickedId, setPickedId] = useState<string | null>(null);
   const pickedIdRef = useRef<string | null>(null);
@@ -228,6 +225,7 @@ export default function MemoriesScreen() {
 
   const review = useMemo(() => buildMemoryInsights(insightsReady ? entries : [], now), [entries, insightsReady, now]);
   const footprintYears = review.years;
+  const yearOptions = useMemo(() => review.years.map((year) => ({ year, count: review.counts.get(year) ?? 0 })), [review]);
   const footprintYear = footprintYears.includes(selectedYear) ? selectedYear : now.getFullYear();
   const selectedYearIndex = footprintYears.indexOf(footprintYear);
   const previousYear = selectedYearIndex > 0 ? footprintYears[selectedYearIndex - 1] : null;
@@ -374,11 +372,18 @@ export default function MemoriesScreen() {
         <Pressable accessibilityRole="button" accessibilityLabel={`选择足迹年份，当前 ${footprintYear} 年`} onPress={() => setYearPickerVisible(true)} style={styles.footprintYearTitle}><Text style={[styles.sectionTitle, styles.footprintSectionTitle, { color: readingTheme.text }]}>{footprintYear} 年足迹</Text></Pressable>
         <Pressable accessibilityLabel={nextYear ? `查看 ${nextYear} 年足迹` : '已经是最新年份'} disabled={!nextYear} onPress={() => nextYear && setSelectedYear(nextYear)} style={[styles.yearButton, { backgroundColor: readingTheme.surface }, !nextYear && styles.yearButtonDisabled]}><SymbolView name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }} size={19} tintColor={readingTheme.accent} /></Pressable>
       </View>
-      <Heatmap counts={review.days.get(footprintYear)} year={footprintYear} today={now} />
+      <YearHeatmap data={review.days.get(footprintYear)} year={footprintYear} today={now} />
+      {footprintYear <= now.getFullYear() && (
+        <Pressable accessibilityRole="button" accessibilityLabel={`查看 ${footprintYear} 年度回顾`}
+          onPress={() => router.push({ pathname: '/summaries', params: { period: 'year', year: String(footprintYear) } })}
+          style={({ pressed }) => [styles.annualLink, pressed && styles.summaryLinkPressed]}>
+          <Text style={[styles.annualLinkText, { color: readingTheme.accent }]}>查看 {footprintYear} 年度回顾 ›</Text>
+        </Pressable>
+      )}
       </> : !indexError && <MemoryInsightsPlaceholder />}
     </ScrollView>
     <BottomSheet visible={Boolean(picker)} onClose={() => setPicker(null)} backgroundColor={readingTheme.background}
-      contentHeight={440} sheetStyle={styles.yearPicker}>
+      contentHeight={440} sheetStyle={styles.pickerSheet}>
       <View style={styles.pickerHeader}>
         {picker !== 'mode' ? <Pressable accessibilityRole="button" onPress={() => setPicker('mode')} hitSlop={8}>
           <Text style={{ color: readingTheme.accent }}>‹ 返回</Text>
@@ -393,7 +398,7 @@ export default function MemoriesScreen() {
       {picker && isAttribute(picker) && options.length > 6 && <TextInput value={pickerQuery} onChangeText={setPickerQuery}
         placeholder={'查找' + attributeTitles[picker]} accessibilityLabel={'查找' + attributeTitles[picker]}
         placeholderTextColor={readingTheme.secondary} style={[styles.find, { backgroundColor: readingTheme.surface, color: readingTheme.text }]} />}
-      <ScrollView key={picker} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" style={styles.yearList}>
+      <ScrollView key={picker} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" style={styles.pickerList}>
         {picker === 'mode' ? <>
           {modes.map((item) => <Pressable accessibilityRole="button" accessibilityState={{ selected: mode === item.value }} key={item.value}
             onPress={() => chooseMode(item.value)} style={({ pressed }) => [styles.pickerItem, (pressed || mode === item.value) && { backgroundColor: readingTheme.surface }]}>
@@ -428,7 +433,8 @@ export default function MemoriesScreen() {
         )}
       </ScrollView>
     </BottomSheet>
-    <BottomSheet visible={yearPickerVisible} onClose={() => setYearPickerVisible(false)} backgroundColor={readingTheme.background} contentHeight={420} onShow={() => { const index = [...footprintYears].reverse().indexOf(footprintYear); requestAnimationFrame(() => yearListRef.current?.scrollTo({ y: Math.max(0, index * 58), animated: false })); }} sheetStyle={styles.yearPicker}><Text style={[styles.yearPickerTitle, { color: readingTheme.text }]}>选择足迹年份</Text><ScrollView ref={yearListRef} style={styles.yearList} showsVerticalScrollIndicator>{[...footprintYears].reverse().map((year) => { const count = review.counts.get(year) ?? 0; const active = year === footprintYear; return <Pressable accessibilityRole="menuitem" key={year} onPress={() => { setSelectedYear(year); setYearPickerVisible(false); }} style={[styles.yearPickerItem, { borderBottomColor: readingTheme.border }, active && { backgroundColor: readingTheme.surface }]}><View><Text style={[styles.yearPickerItemTitle, { color: active ? colors.primary : readingTheme.text }]}>{year} 年</Text><Text style={[styles.yearPickerItemCount, { color: readingTheme.secondary }]}>{count ? `${count} 条记录` : '这一年还没有记录'}</Text></View>{active ? <Text style={[styles.check, { color: readingTheme.accent }]}>✓</Text> : null}</Pressable>; })}</ScrollView><Pressable onPress={() => setYearPickerVisible(false)} style={styles.yearPickerCancel}><Text style={[styles.yearPickerCancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable></BottomSheet>
+    <YearPickerSheet title="选择足迹年份" visible={yearPickerVisible} options={yearOptions} year={footprintYear}
+      onSelect={(year) => { setSelectedYear(year); setYearPickerVisible(false); }} onClose={() => setYearPickerVisible(false)} />
     <AppDialog visible={Boolean(hideTarget)} title="不再推荐这条记录？" message="记录仍保留在时间轴和搜索中。可在拾取方式的“不再推荐的记录”中恢复。" onClose={() => setHideTarget(null)} actions={[{ label: '取消', onPress: () => setHideTarget(null) }, { label: '不再推荐', tone: 'danger', onPress: async () => { setHideTarget(null); await hidePicked(); } }]} />
   </SafeAreaView>;
 }
@@ -467,49 +473,6 @@ function ReviewMetric({ title, metric, onPress }: { title: string; metric: Memor
   </Pressable>;
 }
 
-const Heatmap = memo(function Heatmap({ counts, year, today }: { counts?: Map<string, number>; year: number; today: Date }) {
-  const { readingTheme } = useAppPreferences();
-  const scrollRef = useRef<ScrollView>(null);
-  const [viewportWidth, setViewportWidth] = useState(0);
-  const [contentReady, setContentReady] = useState(false);
-  const { weeks, monthStarts } = useMemo(() => buildHeatmapGrid(year), [year]);
-  const [selected, setSelected] = useState<Date | null>(null);
-  const currentWeek = today.getFullYear() === year ? weeks.findIndex((week) => week.some((date) => sameDay(date, today))) : -1;
-  const selectedDay = selected?.getFullYear() === year ? selected : null;
-  const selectedCount = selectedDay ? counts?.get((selectedDay.getMonth() + 1) + '-' + selectedDay.getDate()) ?? 0 : 0;
-  useEffect(() => {
-    if (!contentReady || !viewportWidth) return;
-    const x = currentWeek >= 0
-      ? Math.max(0, currentWeek * 11 - viewportWidth * 0.55)
-      : 0;
-    scrollRef.current?.scrollTo({ x, animated: false });
-  }, [contentReady, currentWeek, viewportWidth, year]);
-  return <View style={[styles.heatCard, { backgroundColor: readingTheme.surface }]} onLayout={(event) => setViewportWidth(event.nativeEvent.layout.width)}>
-    <ScrollView ref={scrollRef} horizontal showsHorizontalScrollIndicator={false} onContentSizeChange={() => setContentReady(true)}>
-      <View style={styles.heatContent}>
-        <View style={styles.monthLabels}>{monthStarts.map(({ month, index }) => <Text key={month} style={[styles.monthLabel, { left: index * 11, color: readingTheme.secondary }]}>{month + 1}月</Text>)}</View>
-        <View style={styles.heatmap}>{weeks.map((week, index) => <View key={index} style={styles.heatWeek}>{week.map((date) => {
-          const count = date.getFullYear() === year ? counts?.get((date.getMonth() + 1) + '-' + date.getDate()) ?? 0 : -1;
-          const active = count > 0 && Boolean(selectedDay && sameDay(date, selectedDay));
-          const cell = <View style={[styles.heatCell, { backgroundColor: readingTheme.border }, count < 0 && styles.heatOutside,
-            count === 1 && styles.heatOne, count === 2 && styles.heatTwo, count >= 3 && styles.heatMany,
-            active && { borderWidth: 1.5, borderColor: readingTheme.text }]} />;
-          return count > 0 ? <Pressable key={date.toISOString()} accessibilityRole="button" accessibilityState={{ selected: active }}
-            accessibilityLabel={year + '年' + (date.getMonth() + 1) + '月' + date.getDate() + '日，' + count + '条记录'} onPress={() => setSelected(date)}
-            style={styles.dayTarget}>{cell}</Pressable> : <View key={date.toISOString()} style={styles.dayTarget}>{cell}</View>;
-        })}</View>)}</View>
-      </View>
-    </ScrollView>
-    <View style={styles.heatLegend}>
-      {selectedDay && selectedCount > 0 ? <Pressable style={{ flex: 1 }} hitSlop={5} accessibilityRole="button" onPress={() => viewRecords(selectedDay)}>
-        <Text numberOfLines={1} style={{ color: readingTheme.accent, fontSize: 11, fontWeight: '600' }}>
-          {selectedDay.getMonth() + 1}月{selectedDay.getDate()}日 · 查看 {selectedCount} 条 ›
-        </Text>
-      </Pressable> : <Text style={[styles.legendText, { flex: 1, color: readingTheme.secondary }]}>点按色块查看当天记录</Text>}
-      <Text style={[styles.legendText, { color: readingTheme.secondary }]}>少</Text><View style={[styles.heatCell, { backgroundColor: readingTheme.border }]} /><View style={[styles.heatCell, styles.heatOne]} /><View style={[styles.heatCell, styles.heatTwo]} /><View style={[styles.heatCell, styles.heatMany]} /><Text style={[styles.legendText, { color: readingTheme.secondary }]}>多</Text></View>
-  </View>;
-});
-
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background }, scroll: { paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: 40 },
   modeRow: { height: 32, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.sm }, modeButton: { maxWidth: '53%', gap: spacing.xs, paddingHorizontal: spacing.sm, backgroundColor: colors.primarySoft }, modeButtonText: { flexShrink: 1, color: colors.primary, fontSize: 10, lineHeight: 14, fontWeight: '700' }, modeChevron: { width: 6, height: 6, marginTop: -2, borderRightWidth: 1.5, borderBottomWidth: 1.5, borderColor: colors.primary, transform: [{ rotate: '45deg' }] }, candidateCount: { flex: 1, color: colors.textFaint, fontSize: 9, textAlign: 'right' }, shuffleButton: { width: 28, paddingHorizontal: 0, backgroundColor: colors.primary },
@@ -518,13 +481,14 @@ const styles = StyleSheet.create({
   sectionTitle: { marginTop: spacing.xl, marginBottom: spacing.sm, color: colors.text, fontFamily: fonts.serif, fontSize: 14, fontWeight: '600' }, reviewGroup: { overflow: 'hidden', borderRadius: radii.lg }, reviewStrip: { minHeight: 78, flexDirection: 'row', alignItems: 'center', paddingVertical: spacing.md }, reviewMetric: { flex: 1, alignItems: 'center', justifyContent: 'center' }, reviewDivider: { width: StyleSheet.hairlineWidth, height: 42, backgroundColor: colors.border }, reviewTitle: { color: colors.primary, fontSize: 10, lineHeight: 13, fontWeight: '700' }, reviewValue: { marginTop: 3, color: colors.text, fontFamily: fonts.serif, fontSize: 14, lineHeight: 18 }, reviewLabel: { marginTop: 2, color: colors.textFaint, fontSize: 9, lineHeight: 12 },
   summaryLink: { minHeight: 64, flexDirection: 'row', alignItems: 'center', marginTop: spacing.md, paddingHorizontal: spacing.md, borderRadius: radii.lg }, summaryLinkPressed: { opacity: 0.62 }, summaryIcon: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 18, backgroundColor: colors.primarySoft }, summaryCopy: { flex: 1, marginLeft: spacing.md }, summaryLinkTitle: { color: colors.primary, fontSize: 13, lineHeight: 17, fontWeight: '700' }, summaryLinkDescription: { marginTop: 2, fontSize: 10, lineHeight: 13 },
   placeholderSection: { opacity: 0.58 }, placeholderReview: { minHeight: 78, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', borderRadius: radii.lg }, placeholderMetric: { width: 68, height: 9, borderRadius: radii.pill }, placeholderDivider: { width: StyleSheet.hairlineWidth, height: 42 }, placeholderLink: { minHeight: 64, flexDirection: 'row', alignItems: 'center', marginTop: spacing.md, paddingHorizontal: spacing.md, borderRadius: radii.lg }, placeholderIcon: { width: 36, height: 36, borderRadius: 18 }, placeholderCopy: { flex: 1, gap: 7, marginLeft: spacing.md }, placeholderLine: { width: 86, height: 9, borderRadius: radii.pill }, placeholderLineShort: { width: 138, height: 7, borderRadius: radii.pill }, placeholderYear: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.lg, marginBottom: spacing.sm }, placeholderYearButton: { width: 32, height: 32, borderRadius: radii.pill }, placeholderYearTitle: { width: 82, height: 10, borderRadius: radii.pill }, placeholderHeatmap: { height: 104, borderRadius: radii.lg },
-  footprintYearHeader: { minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.lg, marginBottom: spacing.sm }, footprintYearTitle: { minHeight: 38, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xs }, footprintSectionTitle: { marginTop: 0, marginBottom: 0 }, yearButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill }, yearButtonDisabled: { opacity: 0.28 },
-  yearPicker: { paddingHorizontal: spacing.lg, paddingTop: spacing.xxl }, yearPickerTitle: { marginBottom: spacing.md, fontFamily: fonts.serif, fontSize: 18, fontWeight: '600', textAlign: 'center' }, yearList: { flex: 1 }, yearPickerItem: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth }, yearPickerItemTitle: { fontSize: 13, fontWeight: '700' }, yearPickerItemCount: { marginTop: 3, fontSize: 9 }, yearPickerCancel: { minHeight: 42, alignItems: 'center', justifyContent: 'center', marginTop: spacing.sm }, yearPickerCancelText: { fontSize: 12, fontWeight: '600' },
+  footprintYearHeader: { minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.lg, marginBottom: spacing.sm }, footprintYearTitle: { flexShrink: 1, minHeight: 38, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xs }, footprintSectionTitle: { textAlign: 'center', marginTop: 0, marginBottom: 0 }, yearButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill }, yearButtonDisabled: { opacity: 0.28 },
+  annualLink: { minHeight: 44, alignSelf: 'flex-end', justifyContent: 'center' },
+  annualLinkText: { fontSize: 11, fontWeight: '600', textAlign: 'right' },
+  pickerSheet: { paddingHorizontal: spacing.lg, paddingTop: spacing.xxl },
+  pickerList: { flex: 1 },
   pickerHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginBottom: spacing.sm, paddingHorizontal: spacing.sm },
   pickerTitle: { flex: 1, fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' },
   find: { minHeight: 40, marginBottom: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radii.md, fontSize: 13 },
   pickerItem: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md, paddingHorizontal: spacing.md, borderRadius: radii.sm },
   pickerItemText: { flexShrink: 1, fontSize: 13, fontWeight: '500' },
-  check: { color: colors.primary, fontSize: 12, fontWeight: '700' },
-  heatCard: { padding: spacing.sm, borderRadius: radii.lg, backgroundColor: colors.surfaceMuted }, heatContent: { paddingTop: 16 }, monthLabels: { position: 'absolute', top: 0, left: 0, right: 0, height: 14 }, monthLabel: { position: 'absolute', width: 28, fontSize: 8, lineHeight: 11 }, heatmap: { flexDirection: 'row' }, heatWeek: { width: 11 }, dayTarget: { width: 11, height: 11, alignItems: 'center', justifyContent: 'center' }, heatCell: { width: 8, height: 8, borderRadius: 2, backgroundColor: colors.border }, heatOutside: { opacity: 0 }, heatOne: { backgroundColor: '#B9D0C3' }, heatTwo: { backgroundColor: '#76A08D' }, heatMany: { backgroundColor: colors.primary }, heatLegend: { minHeight: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, marginTop: spacing.sm }, legendText: { color: colors.textFaint, fontSize: 8 },
 });

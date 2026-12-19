@@ -1,5 +1,5 @@
 import { PageHeader } from '@/components/ui/page-header';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
@@ -12,12 +12,10 @@ import { createSleepRecord, deleteSleepRecord, getSleepRecordBounds, getSleepRec
 import { showAppDialog } from '@/components/app-dialog-host';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { useAppPreferences } from '@/preferences/app-preferences';
+import { SleepPeriodPicker } from '@/components/sleep/period-picker';
+import { monthKey } from '@/utils/sleep-statistics';
+import { useLocalDay } from '@/hooks/use-local-day';
 
-const MONTHS = Array.from({ length: 12 }, (_, index) => index + 1);
-const pad = (value: number) => String(value).padStart(2, '0');
-const monthKey = (year: number, month: number) => `${year}-${pad(month)}`;
-const monthStart = (year: number, month: number) => `${monthKey(year, month)}-01`;
-const nextMonthStart = (year: number, month: number) => month === 12 ? `${year + 1}-01-01` : `${year}-${pad(month + 1)}-01`;
 function timeLabel(value: string) { return new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }); }
 function nightLabel(value: string) {
   const [, month, day] = value.split('-');
@@ -32,17 +30,14 @@ export default function SleepHistoryScreen() {
   const db = useSQLiteContext();
   const params = useLocalSearchParams<{ year?: string; month?: string; editId?: string }>();
   const { readingTheme } = useAppPreferences();
-  const [today, setToday] = useState(() => new Date());
-  const [year, setYear] = useState(() => Number(params.year) || today.getFullYear());
-  const [month, setMonth] = useState(() => Number(params.month) || today.getMonth() + 1);
+  const latest = useLocalDay().slice(0, 7);
+  const [year, setYear] = useState(() => Number(params.year) || Number(latest.slice(0, 4)));
+  const [month, setMonth] = useState(() => Number(params.month) || Number(latest.slice(5)));
   const [records, setRecords] = useState<SleepRecord[]>([]);
   const [loadedMonth, setLoadedMonth] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const monthReady = loadedMonth === monthKey(year, month);
-  const [bounds, setBounds] = useState<{ first_date: string | null; last_date: string | null }>({ first_date: null, last_date: null });
-  const [pickerVisible, setPickerVisible] = useState(false);
-  const [pickerYear, setPickerYear] = useState(year);
-  const [pickerMonth, setPickerMonth] = useState(month);
+  const [first, setFirst] = useState<string | null>(null);
   const [monthCounts, setMonthCounts] = useState<Record<string, number>>({});
   const [editing, setEditing] = useState<SleepRecord | null>(null);
   const [editorVisible, setEditorVisible] = useState(false);
@@ -61,11 +56,6 @@ export default function SleepHistoryScreen() {
     setSaveNotice(message);
     noticeTimer.current = setTimeout(() => { setSaveNotice(''); noticeTimer.current = null; }, 3500);
   }
-  const monthName = useMemo(() => new Date(year, month - 1, 1).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long' }), [month, year]);
-  const years = useMemo(() => {
-    const firstYear = bounds.first_date ? Number(bounds.first_date.slice(0, 4)) : year;
-    return Array.from({ length: Math.max(1, today.getFullYear() - firstYear + 1) }, (_, index) => today.getFullYear() - index);
-  }, [bounds.first_date, today, year]);
 
   const load = useCallback(async () => {
     const sequence = ++loadSequence.current;
@@ -73,22 +63,21 @@ export default function SleepHistoryScreen() {
     setLoadFailed(false);
     try {
       const [items, nextBounds, nextMonthCounts] = await Promise.all([
-        listSleepRecords(db, monthStart(year, month), nextMonthStart(year, month)),
+        listSleepRecords(db, monthKey(year, month) + '-01', monthKey(month === 12 ? year + 1 : year, month % 12 + 1) + '-01'),
         getSleepRecordBounds(db),
         getSleepRecordMonthCounts(db),
       ]);
       if (sequence !== loadSequence.current) return;
       setRecords(items);
-      setBounds(nextBounds ?? { first_date: null, last_date: null });
+      setFirst(nextBounds?.first_date?.slice(0, 7) ?? null);
       setMonthCounts(nextMonthCounts);
       setLoadedMonth(monthKey(year, month));
     } catch { if (sequence === loadSequence.current) setLoadFailed(true); }
   }, [db, month, year]);
   useFocusEffect(useCallback(() => {
-    setToday(new Date());
     void load();
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') { setToday(new Date()); void load(); }
+      if (state === 'active') void load();
     });
     return () => subscription.remove();
   }, [load]));
@@ -99,23 +88,12 @@ export default function SleepHistoryScreen() {
     if (record) { autoEditHandled.current = true; openEdit(record); }
   }, [params.editId, records]);
 
-  function changeMonth(delta: number) {
-    const next = new Date(year, month - 1 + delta, 1);
-    const now = new Date();
-    if (next > new Date(now.getFullYear(), now.getMonth(), 1)) return;
-    setYear(next.getFullYear()); setMonth(next.getMonth() + 1);
-  }
-
-  function openMonthPicker() { setToday(new Date()); setPickerYear(year); setPickerMonth(month); setPickerVisible(true); }
-  function confirmMonthPicker() { setYear(pickerYear); setMonth(pickerMonth); setPickerVisible(false); }
-
   function openEdit(record: SleepRecord) {
     setEditing(record); setEditValue(new Date(record.occurredAt)); setPickerMode('date'); setPickerOpen(false); setEditorVisible(true);
   }
 
   function openAdd() {
     const now = new Date();
-    setToday(now);
     const lastDay = new Date(year, month, 0).getDate();
     const currentMonth = year === now.getFullYear() && month === now.getMonth() + 1;
     setEditing(null); setEditValue(currentMonth ? now : new Date(year, month - 1, lastDay, 23, 0)); setPickerMode('date'); setPickerOpen(false); setEditorVisible(true);
@@ -165,11 +143,12 @@ export default function SleepHistoryScreen() {
   return <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
     <PageHeader title="睡眠历史" action={{ label: '补记', accessibilityLabel: '补记睡眠时间', onPress: openAdd }} />
     <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-      <View style={styles.monthNav}>
-        <Pressable accessibilityLabel="上一个月" onPress={() => changeMonth(-1)} hitSlop={10} style={[styles.arrowButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.arrowText, { color: readingTheme.accent }]}>‹</Text></Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={`选择年月，当前${monthName}`} onPress={openMonthPicker} style={styles.monthTitleButton}><Text style={[styles.monthTitle, { color: readingTheme.text }]}>{monthName}</Text></Pressable>
-        <Pressable accessibilityLabel="下一个月" disabled={year === today.getFullYear() && month === today.getMonth() + 1} onPress={() => changeMonth(1)} hitSlop={10} style={[styles.arrowButton, { backgroundColor: readingTheme.surface }, year === today.getFullYear() && month === today.getMonth() + 1 && styles.disabled]}><Text style={[styles.arrowText, { color: readingTheme.accent }]}>›</Text></Pressable>
-      </View>
+      <SleepPeriodPicker selected={monthKey(year, month)} latest={latest} first={first} counts={monthCounts} allowEarlier
+        onSelect={key => {
+          const [nextYear, nextMonth] = key.split('-').map(Number);
+          setYear(nextYear);
+          setMonth(nextMonth);
+        }} />
       <View style={styles.monthSummary}><Text style={[styles.summaryCount, { color: readingTheme.text }]}>{monthReady ? records.length : '—'}</Text><Text style={[styles.summaryLabel, { color: readingTheme.secondary }]}>晚有记录</Text><Text style={[styles.summaryAside, { color: readingTheme.secondary }]}>本月</Text></View>
       {saveNotice ? <Text accessibilityLiveRegion="polite" style={[styles.saveNotice, { color: readingTheme.accent }]}>{saveNotice}</Text> : null}
       {loadFailed ? <Pressable accessibilityRole="button" accessibilityLabel="重新加载睡眠历史" onPress={() => void load()} style={[styles.empty, { backgroundColor: readingTheme.surface }]}><Text style={[styles.emptyTitle, { color: readingTheme.secondary }]}>暂时无法读取，点击重试</Text></Pressable> : !monthReady ? <View style={styles.empty}><ActivityIndicator accessibilityLabel="正在读取睡眠历史" color={readingTheme.accent} /></View> : records.length ? <View style={[styles.recordList, { backgroundColor: readingTheme.surface }]}>
@@ -179,24 +158,6 @@ export default function SleepHistoryScreen() {
         </Pressable>)}
       </View> : <View style={[styles.empty, { backgroundColor: readingTheme.surface }]}><SymbolView name={{ ios: 'moon', android: 'bedtime', web: 'bedtime' }} size={21} tintColor={readingTheme.accent} /><Text style={[styles.emptyTitle, { color: readingTheme.secondary }]}>这个月还没有记录</Text></View>}
     </ScrollView>
-
-    <Modal transparent animationType="fade" visible={pickerVisible} onRequestClose={() => setPickerVisible(false)}>
-      <Pressable style={styles.overlay} onPress={() => setPickerVisible(false)}>
-        <Pressable style={[styles.pickerCard, { backgroundColor: readingTheme.surface }]} onPress={(event) => event.stopPropagation()}>
-          <Text style={[styles.pickerTitle, { color: readingTheme.text }]}>选择年月</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.yearStrip}>
-            {years.map((item) => <Pressable key={item} onPress={() => { setPickerYear(item); if (item === today.getFullYear() && pickerMonth > today.getMonth() + 1) setPickerMonth(today.getMonth() + 1); }} style={[styles.yearChip, { backgroundColor: readingTheme.background }, pickerYear === item && styles.chipActive]}><Text style={[styles.yearText, { color: pickerYear === item ? '#FFF' : readingTheme.text }]}>{item}</Text></Pressable>)}
-          </ScrollView>
-          <View style={styles.monthGrid}>{MONTHS.map((item) => {
-            const future = pickerYear === today.getFullYear() && item > today.getMonth() + 1;
-            const selected = pickerMonth === item;
-            const count = monthCounts[monthKey(pickerYear, item)] ?? 0;
-            return <Pressable key={item} accessibilityRole="button" accessibilityLabel={`${pickerYear}年${item}月，${count}晚有记录`} disabled={future} onPress={() => setPickerMonth(item)} style={[styles.monthChip, { backgroundColor: readingTheme.background }, selected && styles.chipActive, future && styles.disabled]}><Text style={[styles.monthText, { color: selected ? '#FFF' : readingTheme.text }]}>{item}月</Text>{count ? <View style={[styles.monthDot, { backgroundColor: selected ? '#FFF' : colors.primary }]} /> : null}</Pressable>;
-          })}</View>
-          <View style={styles.pickerActions}><Pressable onPress={() => setPickerVisible(false)} style={styles.cancelButton}><Text style={[styles.cancelText, { color: readingTheme.secondary }]}>取消</Text></Pressable><Pressable onPress={confirmMonthPicker} style={styles.confirmButton}><Text style={styles.confirmText}>查看</Text></Pressable></View>
-        </Pressable>
-      </Pressable>
-    </Modal>
 
     <Modal transparent animationType="slide" visible={editorVisible} onRequestClose={() => { setEditorVisible(false); setEditing(null); setPickerOpen(false); }}>
       <Pressable style={styles.overlay} onPress={() => { setEditorVisible(false); setEditing(null); setPickerOpen(false); }}>
@@ -217,9 +178,9 @@ export default function SleepHistoryScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  content: { paddingHorizontal: spacing.xl, paddingTop: spacing.xs, paddingBottom: 28 }, monthNav: { height: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, arrowButton: { width: 36, height: 36, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center' }, arrowText: { fontSize: 24, lineHeight: 27 }, monthTitleButton: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md }, monthTitle: { fontFamily: fonts.serif, fontSize: 18, fontWeight: '600' }, disabled: { opacity: 0.35 }, monthSummary: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm, marginTop: 0, marginBottom: spacing.sm }, summaryCount: { fontFamily: fonts.serif, fontSize: 21, fontWeight: '600' }, summaryLabel: { fontSize: 12 }, summaryAside: { marginLeft: 'auto', fontSize: 11 },
+  content: { paddingHorizontal: spacing.xl, paddingTop: spacing.xs, paddingBottom: 28 }, disabled: { opacity: 0.35 }, monthSummary: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm, marginTop: 0, marginBottom: spacing.sm }, summaryCount: { fontFamily: fonts.serif, fontSize: 21, fontWeight: '600' }, summaryLabel: { fontSize: 12 }, summaryAside: { marginLeft: 'auto', fontSize: 11 },
   saveNotice: { marginBottom: spacing.xs, color: colors.primary, fontSize: 11, textAlign: 'center' },
   recordList: { paddingHorizontal: spacing.md, borderRadius: radii.lg }, recordRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: spacing.sm }, rowPressed: { opacity: 0.72 }, recordInfo: { flex: 1, minWidth: 0 }, recordDate: { fontFamily: fonts.serif, fontSize: 13 }, recordTime: { width: 48, fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'], textAlign: 'right' }, empty: { alignItems: 'center', padding: spacing.lg, borderRadius: radii.lg }, emptyTitle: { marginTop: spacing.sm, fontSize: 13 },
-  overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.xl, backgroundColor: colors.overlay }, pickerCard: { width: '100%', maxWidth: 390, borderRadius: radii.lg, padding: spacing.lg }, pickerTitle: { textAlign: 'center', fontFamily: fonts.serif, fontSize: 16, fontWeight: '600' }, yearStrip: { gap: spacing.sm, paddingVertical: spacing.md }, yearChip: { minWidth: 58, minHeight: 34, paddingHorizontal: spacing.md, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center' }, chipActive: { backgroundColor: colors.primary }, yearText: { fontSize: 11, fontWeight: '600' }, monthGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, justifyContent: 'space-between' }, monthChip: { width: '22%', minHeight: 38, alignItems: 'center', justifyContent: 'center', borderRadius: radii.md }, monthText: { fontSize: 11 }, monthDot: { position: 'absolute', bottom: 4, width: 4, height: 4, borderRadius: 2 }, pickerActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm, marginTop: spacing.sm }, cancelButton: { minHeight: 40, paddingHorizontal: spacing.md, alignItems: 'center', justifyContent: 'center' }, cancelText: { fontSize: 12 }, confirmButton: { minHeight: 40, paddingHorizontal: spacing.lg, borderRadius: radii.pill, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }, confirmText: { color: '#FFF', fontSize: 12, fontWeight: '700' },
+  overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.xl, backgroundColor: colors.overlay }, cancelText: { fontSize: 12 },
   editorCard: { width: '100%', maxWidth: 430, borderRadius: radii.lg, padding: spacing.lg }, editorTitle: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, editActions: { flexDirection: 'row', gap: spacing.md, marginTop: spacing.lg }, editField: { flex: 1, minHeight: 64, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radii.md }, fieldLabel: { fontSize: 10 }, fieldValue: { marginTop: 4, fontSize: 13, fontWeight: '600' }, nightPreview: { marginTop: spacing.sm, fontSize: 12 }, pickerControl: { alignItems: 'center', marginTop: spacing.md }, editorButtons: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: spacing.md, marginTop: spacing.md }, cancelAction: { minHeight: 42, paddingHorizontal: spacing.md, justifyContent: 'center' }, saveAction: { minHeight: 42, paddingHorizontal: spacing.lg, borderRadius: radii.pill, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }, saveText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
 });

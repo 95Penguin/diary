@@ -1,4 +1,5 @@
 import { LoadError, PageLoading, PageState } from '@/components/empty-state';
+import { SettingRow } from '@/components/ui/settings';
 import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -12,11 +13,12 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import PagerView from 'react-native-pager-view';
 
 import { usePendingText } from '@/hooks/use-pending-text';
-import { getPendingText, createFollowUpWithImages, deleteEntry, deleteFollowUp, getEntry, getFollowUpOrder, saveFollowUpOrder, saveMediaMetadata, setEntryFavorite, updateFollowUpWithImages } from '@/database/journal-repository';
+import { countEntryLinks, getPendingText, createFollowUpWithImages, deleteEntry, deleteFollowUp, getEntry, getFollowUpOrder, saveFollowUpOrder, saveMediaMetadata, setEntryFavorite, updateFollowUpWithImages } from '@/database/journal-repository';
 import { EntryActionModal } from '@/components/entry-action-modal';
 import type { Entry, FollowUp } from '@/domain/journal';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
-import { formatFullDate, formatShortDateTime } from '@/utils/date';
+import { encodeEntryDateRange } from '@/utils/entry-time-range';
+import { dateKey, formatFullDate, formatShortDateTime } from '@/utils/date';
 import { deleteJournalImage, persistJournalImage } from '@/utils/image-storage';
 import { useAppPreferences } from '@/preferences/app-preferences';
 import { countJournalCharacters } from '@/utils/text';
@@ -62,6 +64,7 @@ export default function EntryDetailScreen() {
   const [previewImages, setPreviewImages] = useState<JournalMedia[]>([]);
   const [previewChromeVisible, setPreviewChromeVisible] = useState(true);
   const [mediaMenuVisible, setMediaMenuVisible] = useState(false);
+  const [linkCount, setLinkCount] = useState(0);
   const [entryMenuVisible, setEntryMenuVisible] = useState(false);
   const [followUpOrder, setFollowUpOrder] = useState<'asc' | 'desc'>('asc');
   const [savedVisible, setSavedVisible] = useState(saved === '1' && !lit);
@@ -105,7 +108,10 @@ export default function EntryDetailScreen() {
   const load = useCallback(async () => {
     if (!id) { setLoading(false); return; }
     try {
-      const [nextEntry, order] = await Promise.all([getEntry(db, id), getFollowUpOrder(db)]);
+      const [nextEntry, order, links] = await Promise.all([
+        getEntry(db, id), getFollowUpOrder(db), countEntryLinks(db, id).catch(() => 0),
+      ]);
+      setLinkCount(links);
       setEntry(nextEntry);
       setFollowUpOrder(order);
     }
@@ -263,6 +269,19 @@ export default function EntryDetailScreen() {
     setEntryMenuVisible(true);
   }
 
+  function openRelated(manual = false) {
+    Keyboard.dismiss();
+    setEntryMenuVisible(false);
+    router.push(`/related/${encodeURIComponent(id)}${manual ? '?kind=manual' : ''}` as Href);
+  }
+
+  function openDay() {
+    if (!entry) return;
+    Keyboard.dismiss();
+    const day = dateKey(entry.occurredAt);
+    router.push({ pathname: '/search', params: { time: encodeEntryDateRange(day, day) } });
+  }
+
   function editEntry() {
     if (!entry) return;
     setEntryMenuVisible(false);
@@ -275,7 +294,8 @@ export default function EntryDetailScreen() {
       const imageUris = await deleteEntry(db, entry.id);
       imageUris.forEach(deleteJournalImage);
       setEntryMenuVisible(false);
-      router.dismissAll();
+      if (router.canGoBack()) router.back();
+      else router.replace('/');
     }
     catch {
       setEntryMenuVisible(false);
@@ -317,7 +337,10 @@ export default function EntryDetailScreen() {
       } />
       {savedVisible ? <View accessibilityLiveRegion="polite" pointerEvents="none" style={styles.savedToast}><Text style={styles.savedToastText}>✓ 已保存</Text></View> : null}
       <ScrollView ref={detailScrollRef} onLayout={(event) => { detailViewportHeightRef.current = event.nativeEvent.layout.height; updateFollowUpJumpVisibility(); }} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-        <Text style={[styles.date, { color: readingTheme.accent }]}>{formatFullDate(entry.occurredAt, 'long')}</Text>
+        <Pressable accessibilityRole="button" accessibilityHint="查看当天的记录" onPress={openDay}
+          hitSlop={{ top: 10, bottom: 4 }} style={({ pressed }) => ({ alignSelf: 'flex-start', opacity: pressed ? 0.6 : 1 })}>
+          <Text style={[styles.date, { color: readingTheme.accent }]}>{formatFullDate(entry.occurredAt, 'long')}</Text>
+        </Pressable>
         {entry.content ? <Text style={[styles.content, { color: readingBodyStyle.color, fontFamily: readingFontFamily, fontSize: 16 * fontScale, lineHeight: 26 * fontScale * readingBodyStyle.lineHeightMultiplier, letterSpacing: readingBodyStyle.letterSpacing }]}><MatchText text={entry.content} query={!followUpId ? activeMatch : ''} /></Text> : null}
         {entry.images.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.imageStrip}>
           {entry.images.map((image, index) => <Pressable accessibilityLabel={`查看媒体 ${index + 1}`} key={image.id} onPress={() => openImagePreview(entry.images, index)}><MediaThumbnail media={image} allowRuntimeVideoPoster style={styles.detailImage} /></Pressable>)}
@@ -329,6 +352,10 @@ export default function EntryDetailScreen() {
           {entry.tags.map((tag) => <Text key={tag} style={[styles.metaItem, { backgroundColor: readingTheme.surface, color: readingTheme.secondary }]}>#<MatchText text={tag} query={!followUpId ? activeMatch : ''} /></Text>)}
         </View> : null}
         <View style={styles.createdRow}>{entry.createdAt !== entry.occurredAt ? <Text style={[styles.created, { color: readingTheme.secondary }]}>记录于 {formatShortDateTime(entry.createdAt)}</Text> : <View />}<Text accessibilityLabel={`正文 ${countJournalCharacters(entry.content)} 字`} style={[styles.created, { color: readingTheme.secondary }]}>{countJournalCharacters(entry.content)} 字</Text></View>
+        {linkCount > 0 && <View style={{ marginTop: spacing.md }}>
+          <SettingRow title="关联记录" onPress={() => openRelated(true)}
+            trailing={<Text style={[styles.count, { color: readingTheme.secondary }]}>{linkCount} 条</Text>} />
+        </View>}
         {entry.followUps.length ? <><View style={[styles.divider, { backgroundColor: readingTheme.border }]} />
         <View onLayout={(event) => { followUpSectionYRef.current = event.nativeEvent.layout.y; updateFollowUpJumpVisibility(); }} style={styles.followUpHeading}><Text style={[styles.followUpTitle, { color: readingTheme.text }]}>后续</Text><View style={styles.followUpHeadingRight}><Text style={[styles.count, { color: readingTheme.secondary }]}>{entry.followUps.length} 条</Text>{entry.followUps.length > 1 ? <Pressable hitSlop={8} onPress={() => void toggleFollowUpOrder()} style={[styles.orderButton, { backgroundColor: readingTheme.surface }]}><Text style={[styles.orderText, { color: readingTheme.accent }]}>{followUpOrder === 'asc' ? '正序' : '倒序'}</Text><View style={styles.orderChevron} /></Pressable> : null}</View></View>
         {[...entry.followUps].sort((a, b) => followUpOrder === 'asc' ? a.createdAt.localeCompare(b.createdAt) : b.createdAt.localeCompare(a.createdAt)).map((item) => <View key={item.id} onLayout={(event) => { if (item.id === followUpId && !didScrollToMatch.current) { didScrollToMatch.current = true; const y = event.nativeEvent.layout.y; requestAnimationFrame(() => detailScrollRef.current?.scrollTo({ y: Math.max(0, y - 16), animated: true })); } }} style={styles.followUpItem}>
@@ -376,7 +403,7 @@ export default function EntryDetailScreen() {
           {previewChromeVisible ? <Pressable accessibilityLabel="关闭图片" onPress={() => setPreviewIndex(null)} hitSlop={12} style={styles.previewCloseButton}><Text style={styles.previewClose}>×</Text></Pressable> : null}
         </GestureHandlerRootView>
       </Modal>
-      <EntryActionModal visible={entryMenuVisible} onClose={() => setEntryMenuVisible(false)} onEdit={editEntry} onDelete={deleteCurrentEntry} onHistory={() => { setEntryMenuVisible(false); router.push({ pathname: '/history/[id]', params: { id: entry.id } }); }} onShare={() => { setEntryMenuVisible(false); router.push(`/share-card?id=${encodeURIComponent(entry.id)}` as Href); }} />
+      <EntryActionModal visible={entryMenuVisible} onRelated={() => openRelated()} onClose={() => setEntryMenuVisible(false)} onEdit={editEntry} onDelete={deleteCurrentEntry} onHistory={() => { setEntryMenuVisible(false); router.push({ pathname: '/history/[id]', params: { id: entry.id } }); }} onShare={() => { setEntryMenuVisible(false); router.push(`/share-card?id=${encodeURIComponent(entry.id)}` as Href); }} />
       <AppDialog visible={Boolean(litLocation)} title="🍃 新地点已点亮" message={`你在“${litLocation}”留下了第一条足迹。`} onClose={() => setLitLocation('')} actions={[{ label: '继续记录', onPress: () => setLitLocation('') }, { label: '查看地图', tone: 'primary', onPress: () => { setLitLocation(''); router.push('/footprint-map' as Href); } }]} />
       <AppDialog visible={mediaMenuVisible} title="添加图片或视频" message="最多添加 5 个；拍照会打开系统相机，可切换照片或视频模式。" onClose={() => setMediaMenuVisible(false)} actions={[{ label: '相册', onPress: () => { setMediaMenuVisible(false); void pickFollowUpImages(); } }, { label: '拍照', onPress: () => { setMediaMenuVisible(false); void captureFollowUpMedia(); } }]} />
       <AppDialog visible={Boolean(followUpAction)} title={confirmingFollowUpDelete ? '删除这条后续？' : '后续操作'} message={confirmingFollowUpDelete ? '删除后将无法恢复。' : undefined} onClose={() => { setFollowUpAction(null); setConfirmingFollowUpDelete(false); }} actions={confirmingFollowUpDelete ? [{ label: '取消', onPress: () => setConfirmingFollowUpDelete(false) }, { label: '删除', tone: 'danger', onPress: async () => { if (!followUpAction) return; try { const images = await deleteFollowUp(db, followUpAction.id); images.forEach(deleteJournalImage); setFollowUpAction(null); setConfirmingFollowUpDelete(false); await load(); } catch { await showAppDialog({ title: '删除失败', message: '这条后续暂时无法删除，请稍后重试。' }); } } }] : [{ label: '编辑', tone: 'primary', onPress: () => { if (!followUpAction) return; setEditingFollowUp(followUpAction); setEditValue(followUpAction.content); setEditFollowUpImages(followUpAction.images); setFollowUpAction(null); } }, { label: '删除', tone: 'danger', onPress: () => setConfirmingFollowUpDelete(true) }]} />

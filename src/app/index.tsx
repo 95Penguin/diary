@@ -39,19 +39,19 @@ export default function HomeScreen() {
   const [drawerVisible, setDrawerVisible] = useState(false);
   const [quickHintVisible, setQuickHintVisible] = useState(false);
   const cleanupStarted = useRef(false);
-  const pendingDetailEntryId = useRef<string | null>(null);
-  const [entryRefresh, setEntryRefresh] = useState<{ id: string; revision: number } | null>(null);
+  const openedDetail = useRef(false);
+  const [detailRevision, setDetailRevision] = useState(0);
   const draftRevision = useJournalDataRevision(['drafts']);
 
   const entriesRevision = useJournalDataRevision(['entries']);
   const appliedRevision = useRef(-1);
   useFocusEffect(useCallback(() => {
-    const returningEntryId = pendingDetailEntryId.current;
-    pendingDetailEntryId.current = null;
+    const fromDetail = openedDetail.current;
+    openedDetail.current = false;
     if (appliedRevision.current === entriesRevision) return;
     appliedRevision.current = entriesRevision;
-    if (returningEntryId) {
-      setEntryRefresh((current) => ({ id: returningEntryId, revision: (current?.revision ?? 0) + 1 }));
+    if (fromDetail) {
+      setDetailRevision((value) => value + 1);
     } else {
       setRefreshKey((value) => value + 1);
     }
@@ -99,7 +99,7 @@ export default function HomeScreen() {
   }, []);
 
   const openEntry = useCallback((entry: Entry) => {
-    pendingDetailEntryId.current = entry.id;
+    openedDetail.current = true;
     router.push({ pathname: '/entry/[id]', params: { id: entry.id } });
   }, []);
 
@@ -125,8 +125,8 @@ export default function HomeScreen() {
       </View>
 
       <View style={styles.content}>
-        <View accessibilityElementsHidden={view !== 'timeline'} importantForAccessibility={view === 'timeline' ? 'auto' : 'no-hide-descendants'} pointerEvents={view === 'timeline' ? 'auto' : 'none'} style={[styles.viewPane, view !== 'timeline' && styles.hiddenPane]}><Timeline onReady={onTimelineReady} todayKey={todayKey} refreshKey={refreshKey} entryRefresh={entryRefresh} scrollRequest={timelineScrollRequest} onOpen={openEntry} onLongPress={openEntryActions} /></View>
-        {calendarVisited && <View accessibilityElementsHidden={view !== 'calendar'} importantForAccessibility={view === 'calendar' ? 'auto' : 'no-hide-descendants'} pointerEvents={view === 'calendar' ? 'auto' : 'none'} style={[styles.viewPane, view !== 'calendar' && styles.hiddenPane]}><CalendarView todayKey={todayKey} refreshKey={refreshKey + (entryRefresh?.revision ?? 0)} selected={selectedDate} onSelect={setSelectedDate} onOpen={openEntry} onLongPress={openEntryActions} /></View>}
+        <View accessibilityElementsHidden={view !== 'timeline'} importantForAccessibility={view === 'timeline' ? 'auto' : 'no-hide-descendants'} pointerEvents={view === 'timeline' ? 'auto' : 'none'} style={[styles.viewPane, view !== 'timeline' && styles.hiddenPane]}><Timeline onReady={onTimelineReady} todayKey={todayKey} refreshKey={refreshKey} detailRevision={detailRevision} scrollRequest={timelineScrollRequest} onOpen={openEntry} onLongPress={openEntryActions} /></View>
+        {calendarVisited && <View accessibilityElementsHidden={view !== 'calendar'} importantForAccessibility={view === 'calendar' ? 'auto' : 'no-hide-descendants'} pointerEvents={view === 'calendar' ? 'auto' : 'none'} style={[styles.viewPane, view !== 'calendar' && styles.hiddenPane]}><CalendarView todayKey={todayKey} refreshKey={refreshKey + detailRevision} selected={selectedDate} onSelect={setSelectedDate} onOpen={openEntry} onLongPress={openEntryActions} /></View>}
       </View>
 
       {quickHintVisible ? <Pressable accessibilityRole="button" accessibilityLabel="知道了" onPress={dismissQuickHint} style={[styles.quickHint, { backgroundColor: readingTheme.surface }]}><Text style={[styles.quickHintText, { color: readingTheme.secondary }]}>长按“＋”可以直接进入快速记录</Text><Text style={styles.quickHintClose}>知道了</Text></Pressable> : null}

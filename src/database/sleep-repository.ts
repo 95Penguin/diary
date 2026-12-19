@@ -1,6 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { localDateKey } from '../utils/entry-time-range.ts';
+import { publishJournalDataChange } from '../utils/journal-data-events.ts';
 
 export type SleepRecord = { id: string; nightDate: string; occurredAt: string; createdAt: string; updatedAt: string };
 type SleepRecordRow = { id: string; night_date: string; occurred_at: string; created_at: string; updated_at: string };
@@ -9,9 +10,11 @@ function mapRecord(row: SleepRecordRow): SleepRecord {
   return { id: row.id, nightDate: row.night_date, occurredAt: row.occurred_at, createdAt: row.created_at, updatedAt: row.updated_at };
 }
 
+export const SLEEP_DAY_START_HOUR = 12;
+
 export function sleepNightDate(date: Date) {
   const night = new Date(date);
-  if (night.getHours() < 12) night.setDate(night.getDate() - 1);
+  if (night.getHours() < SLEEP_DAY_START_HOUR) night.setDate(night.getDate() - 1);
   return localDateKey(night);
 }
 
@@ -74,6 +77,7 @@ export async function saveSleepRecord(db: SQLiteDatabase, occurredAt: string, id
   } else {
     await db.runAsync('INSERT INTO sleep_records (id, night_date, occurred_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', recordId, nightDate, date.toISOString(), now, now);
   }
+  publishJournalDataChange('sleep');
   return getSleepRecordForNight(db, nightDate);
 }
 
@@ -86,11 +90,13 @@ export async function createSleepRecord(db: SQLiteDatabase, occurredAt: string) 
     'INSERT INTO sleep_records (id, night_date, occurred_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
     createId(), nightDate, date.toISOString(), now, now,
   );
+  publishJournalDataChange('sleep');
   return getSleepRecordForNight(db, nightDate);
 }
 
 export async function deleteSleepRecord(db: SQLiteDatabase, id: string) {
   const now = new Date().toISOString();
+  let deleted = false;
   await db.withTransactionAsync(async () => {
     const row = await db.getFirstAsync<{ id: string }>('SELECT id FROM sleep_records WHERE id = ?', id);
     if (!row) return;
@@ -100,5 +106,7 @@ export async function deleteSleepRecord(db: SQLiteDatabase, id: string) {
        ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at`,
       id, now,
     );
+    deleted = true;
   });
+  if (deleted) publishJournalDataChange('sleep');
 }
