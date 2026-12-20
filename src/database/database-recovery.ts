@@ -19,6 +19,10 @@ export function subscribeToDatabaseRecovery(listener: RecoveryListener) {
   return () => { listeners.delete(listener); };
 }
 
+export function releaseDatabaseRecovery(db: SQLiteDatabase) {
+  if (activeDatabase === db) activeDatabase = null;
+}
+
 export function requestDatabaseRecovery(error: unknown, source?: SQLiteDatabase) {
   if (!isReleasedDatabaseError(error)) return false;
   // A rejected request can arrive after SQLiteProvider has already replaced its

@@ -139,13 +139,21 @@ export default function MediaLibraryScreen() {
     if (decision !== 'remove') return;
     setDetailWorking(true);
     try {
-      const uris = await removeMissingLibraryMediaReference(db, preview.source, preview.id);
+      const uris = await removeMissingLibraryMediaReference(db, preview.source, preview.id, preview.uri);
       uris.forEach(deleteJournalImage);
       setMedia((items) => items.filter((item) => !(item.id === preview.id && item.source === preview.source)));
       closePreview();
       await showAppDialog({ title: '失效媒体已移除', message: '所属记录的文字和其他内容仍然保留。' });
-    } catch {
-      await showAppDialog({ title: '移除失败', message: '数据库没有发生不完整修改，请稍后重试。' });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'follow-up-content-required') {
+        const action = await showAppDialog({
+          title: '已保留这条后续', message: '这是后续仅剩的附件。可以到日记中补充文字，或删除整条后续。',
+          actions: [{ label: '取消', value: 'cancel' }, { label: '查看后续', value: 'open', tone: 'primary' }],
+        });
+        if (action === 'open') openEntry(preview);
+      } else {
+        await showAppDialog({ title: '移除失败', message: '数据库没有发生不完整修改，请稍后重试。' });
+      }
     } finally { setDetailWorking(false); }
   }
 

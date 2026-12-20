@@ -92,5 +92,5 @@ export async function materializeBackupImages(backup: JournalBackup, onProgress?
   } else if (appPreferences?.avatarLocalUri) {
     appPreferences = { ...appPreferences, avatarLocalUri: null };
   }
-  return { backup: { ...backup, images, followUpImages, timeCapsuleImages, appPreferences }, createdUris: [] as string[] };
+  return { backup: { ...backup, images, followUpImages: backup.followUpImages && followUpImages, timeCapsuleImages, appPreferences }, createdUris: [] as string[] };
 }

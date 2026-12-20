@@ -129,6 +129,7 @@ export async function createJournalExport(db: SQLiteDatabase, includeDrafts = fa
 async function mergeEntries(
   db: SQLiteDatabase, entries: JournalBackup['entries'], result: ImportResult, newerEntries: Set<string>,
 ) {
+  const replaced: string[] = [];
   const width = 40; // 12 columns per row, 480 parameters at most
   for (let start = 0; start < entries.length; start += width) {
     const chunk = entries.slice(start, start + width);
@@ -146,7 +147,7 @@ async function mergeEntries(
         continue;
       }
       if (local === undefined) result.createdEntries++;
-      else result.updatedEntries++;
+      else { result.updatedEntries++; replaced.push(entry.id); }
       existing.set(entry.id, entry.updatedAt);
       slots.push('(?,?,?,?,?,?,?,?,?,?,?,?)');
       values.push(entry.id, entry.content, entry.occurredAt, entry.createdAt, entry.updatedAt, entry.deletedAt,
@@ -161,6 +162,30 @@ async function mergeEntries(
         updated_at = excluded.updated_at, deleted_at = excluded.deleted_at, mood = excluded.mood,
         weather = excluded.weather, favorited_at = excluded.favorited_at, location_name = excluded.location_name,
         latitude = excluded.latitude, longitude = excluded.longitude WHERE excluded.updated_at > entries.updated_at`, values,
+    );
+  }
+  return replaced;
+}
+
+// Only a strictly newer snapshot can remove child rows. An absent list means
+// the format didn't provide it. An empty list explicitly removes all items.
+async function clearReplacedDetails(
+  db: SQLiteDatabase, table: 'entry_tags' | 'entry_images' | 'follow_up_images',
+  replaced: string[], media?: JournalBackup['images'] | JournalBackup['followUpImages'],
+) {
+  if (!replaced.length) return;
+  const parent = table === 'follow_up_images' ? 'follow_up_id' : 'entry_id';
+  // A missing original during export/restore must not erase a usable local copy.
+  const incomplete = new Set<string>();
+  for (const image of media ?? []) {
+    if (!image.localUri || (image.mediaType === 'livePhoto' && !image.pairedVideoLocalUri)) {
+      incomplete.add('entryId' in image ? image.entryId : image.followUpId);
+    }
+  }
+  for (let i = 0; i < replaced.length; i += 400) {
+    const ids = replaced.slice(i, i + 400).filter(id => !incomplete.has(id));
+    if (ids.length) await db.runAsync(
+      `DELETE FROM ${table} WHERE ${parent} IN (${ids.map(() => '?').join(',')})`, ids,
     );
   }
 }
@@ -216,7 +241,7 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
         else result.skippedDrafts++;
       }
     }
-    await mergeEntries(txn, backup.entries, result, newerEntries);
+    const replacedEntries = await mergeEntries(txn, backup.entries, result, newerEntries);
     if (backup.entryLinks) result.updatedEntryLinks = await mergeEntryLinks(txn, backup.entryLinks);
     if (backup.sleepHistoryCorrection) {
       const preservedCorrectedIds = new Set<string>();
@@ -286,6 +311,7 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
       );
     }
     }
+    const replacedFollowUps: string[] = [];
     for (const item of backup.followUps) {
       const parent = await txn.getFirstAsync<{ id: string }>('SELECT id FROM entries WHERE id = ?', item.entryId);
       if (!parent) continue;
@@ -302,7 +328,13 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
           item.content, item.updatedAt, item.deletedAt, item.id,
         );
         result.updatedFollowUps += 1;
+        replacedFollowUps.push(item.id);
       } else if (item.updatedAt < existing.updated_at) newerFollowUps.add(item.id);
+    }
+    await clearReplacedDetails(txn, 'entry_tags', replacedEntries);
+    if (backup.version >= 6) await clearReplacedDetails(txn, 'entry_images', replacedEntries, backup.images);
+    if (backup.version >= 7 && backup.followUpImages) {
+      await clearReplacedDetails(txn, 'follow_up_images', replacedFollowUps, backup.followUpImages);
     }
     for (const tag of backup.tags) {
       if (newerEntries.has(tag.entryId)) continue;
@@ -320,7 +352,9 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
       if (!parent || !image.localUri) continue;
       await txn.runAsync(
         `INSERT INTO entry_images (id, entry_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET uri = excluded.uri, width = excluded.width, height = excluded.height, sort_order = excluded.sort_order, media_type = excluded.media_type, paired_video_uri = excluded.paired_video_uri, duration = excluded.duration, thumbnail_uri = excluded.thumbnail_uri`,
+         ON CONFLICT(id) DO UPDATE SET uri = excluded.uri, width = excluded.width, height = excluded.height, sort_order = excluded.sort_order, media_type = excluded.media_type, paired_video_uri = CASE
+           WHEN excluded.media_type = 'livePhoto' THEN COALESCE(excluded.paired_video_uri, paired_video_uri)
+           ELSE excluded.paired_video_uri END, duration = excluded.duration, thumbnail_uri = excluded.thumbnail_uri`,
         image.id, image.entryId, image.localUri, image.width, image.height, image.sortOrder, image.createdAt, image.mediaType ?? 'image', image.pairedVideoLocalUri ?? null, image.duration ?? null, image.thumbnailLocalUri ?? null,
       );
     }
@@ -330,7 +364,9 @@ export async function importJournalBackup(db: SQLiteDatabase, backup: JournalBac
       if (!parent || !image.localUri) continue;
       await txn.runAsync(
         `INSERT INTO follow_up_images (id, follow_up_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET uri = excluded.uri, width = excluded.width, height = excluded.height, sort_order = excluded.sort_order, media_type = excluded.media_type, paired_video_uri = excluded.paired_video_uri, duration = excluded.duration, thumbnail_uri = excluded.thumbnail_uri`,
+         ON CONFLICT(id) DO UPDATE SET uri = excluded.uri, width = excluded.width, height = excluded.height, sort_order = excluded.sort_order, media_type = excluded.media_type, paired_video_uri = CASE
+           WHEN excluded.media_type = 'livePhoto' THEN COALESCE(excluded.paired_video_uri, paired_video_uri)
+           ELSE excluded.paired_video_uri END, duration = excluded.duration, thumbnail_uri = excluded.thumbnail_uri`,
         image.id, image.followUpId, image.localUri, image.width, image.height, image.sortOrder, image.createdAt, image.mediaType ?? 'image', image.pairedVideoLocalUri ?? null, image.duration ?? null, image.thumbnailLocalUri ?? null,
       );
     }

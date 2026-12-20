@@ -585,6 +585,77 @@ test('restore merge keeps newer local content and accepts a newer backup', async
   assert.equal((await getEntry(db, 'entry-1')).content, '新的正文');
 });
 
+test('merging a newer snapshot replaces old tags and attachments without duplicating a retained photo', async t => {
+  const source = await setup(), target = await setup();
+  t.after(() => { source.close(); target.close(); });
+  const original = backupFixture();
+  await importJournalBackup(source, original);
+  await importJournalBackup(target, original);
+  const entry = await getEntry(source, 'entry-1');
+  await updateEntryWithDetails(source, entry.id, { ...entry, content: '更新正文' }, entry.images, ['新标签']);
+  await updateFollowUpWithImages(source, 'follow-up-1', '只保留文字', []);
+  const newer = await createJournalExport(source);
+  await importJournalBackup(target, newer);
+  await importJournalBackup(target, newer);
+  await importJournalBackup(target, original);
+  const merged = await getEntry(target, entry.id);
+  assert.deepEqual(merged.images.map(image => image.id), newer.images.map(image => image.id));
+  assert.deepEqual(merged.tags, ['新标签']);
+  assert.deepEqual(merged.followUps[0].images, []);
+  assert.equal(merged.followUps[0].content, '只保留文字');
+  assert.equal((await searchEntrySummaries(target, '新标签')).results.length, 1);
+});
+
+test('an older format, absent media list or missing file cannot erase local originals', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  await importJournalBackup(db, backupFixture());
+  const old = backupFixture();
+  old.version = 5;
+  old.entries[0].updatedAt = old.followUps[0].updatedAt = '2026-08-01T00:00:00.000Z';
+  old.images = [];
+  old.followUpImages = [];
+  await importJournalBackup(db, old);
+  const partial = backupFixture();
+  partial.entries[0].updatedAt = partial.followUps[0].updatedAt = '2026-08-02T00:00:00.000Z';
+  partial.images[0].localUri = '';
+  partial.images[0].id = 'missing';
+  delete partial.followUpImages;
+  await importJournalBackup(db, partial);
+  const entry = await getEntry(db, 'entry-1');
+  assert.equal(entry.images[0].id, 'image-1');
+  assert.equal(entry.followUps[0].images[0].id, 'follow-image-1');
+});
+
+test('an interrupted merge rolls back replacements of tags and media together', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  await importJournalBackup(db, backupFixture());
+  const before = await getEntry(db, 'entry-1');
+  const newer = backupFixture();
+  newer.entries[0].updatedAt = newer.followUps[0].updatedAt = '2026-08-02T00:00:00.000Z';
+  newer.tags = [];
+  newer.images = [];
+  newer.followUpImages[0].id = 'replacement';
+  await db.execAsync("CREATE TRIGGER fail_merge BEFORE INSERT ON follow_up_images BEGIN SELECT RAISE(ABORT, 'cancelled'); END");
+  await assert.rejects(importJournalBackup(db, newer), /cancelled/);
+  assert.deepEqual(await getEntry(db, 'entry-1'), before);
+});
+
+test('an incomplete live photo in a newer backup retains the local video component', async t => {
+  const db = await setup();
+  t.after(() => db.close());
+  const local = backupFixture();
+  Object.assign(local.followUpImages[0], { mediaType: 'livePhoto', pairedVideoLocalUri: 'file:///original.mov' });
+  await importJournalBackup(db, local);
+  const partial = structuredClone(local);
+  partial.followUps[0].updatedAt = '2026-08-02T00:00:00.000Z';
+  partial.followUpImages[0].pairedVideoLocalUri = null;
+  await importJournalBackup(db, partial);
+  const entry = await getEntry(db, 'entry-1');
+  assert.equal(entry.followUps[0].images[0].pairedVideoUri, 'file:///original.mov');
+});
+
 test('restoring the same backup twice is idempotent and creates no duplicate rows', async (t) => {
   const db = await setup();
   t.after(() => db.close());

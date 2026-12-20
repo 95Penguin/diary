@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
@@ -14,8 +16,8 @@ const earlier = new Date('2024-01-01T00:00:00.000Z');
 const later = new Date('2024-02-01T00:00:00.000Z');
 const key = id => 'time-capsule-reply:' + id;
 
-async function setup(t) {
-  const db = createTestDatabase();
+async function setup(t, path) {
+  const db = createTestDatabase(path);
   t.after(() => db.close());
   await migrateDatabase(db);
   async function create(opened = true) {
@@ -70,6 +72,34 @@ test('drafts stay local and independent, and sending only clears the exact submi
   assert.equal(await stored(second), '另一枚');
   await repository.saveTimeCapsuleReplyDraft(db, second, '  \n');
   assert.equal(await stored(second), undefined);
+});
+
+test('capsule replies distinguish a close error after commit from rollback of an identical reply', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'shishi-capsule-reply-'));
+  const path = join(dir, 'test.db');
+  const { db, create, stored } = await setup(t, path);
+  t.after(() => rmSync(dir, { recursive: true }));
+  const capsule = await create();
+  const draft = '给自己的回应';
+  let rollback = false;
+  db.withExclusiveTransactionAsync = async task => {
+    const writer = createTestDatabase(path);
+    try {
+      await writer.withExclusiveTransactionAsync(async txn => {
+        await task(txn);
+        if (rollback) throw new Error('commit failed');
+      });
+    } finally { writer.close(); }
+    throw new Error('closeAsync failed');
+  };
+  await repository.saveTimeCapsuleReplyDraft(db, capsule, draft);
+  const reply = await repository.createTimeCapsuleReply(db, capsule, draft);
+  assert.equal(await stored(capsule), undefined);
+  rollback = true;
+  await repository.saveTimeCapsuleReplyDraft(db, capsule, draft);
+  await assert.rejects(repository.createTimeCapsuleReply(db, capsule, draft), /commit failed/);
+  assert.equal(await stored(capsule), draft);
+  assert.deepEqual((await repository.getTimeCapsule(db, capsule)).replies.map(item => item.id), [reply]);
 });
 
 test('deletion, late writes, restore, permanent removal and expiry leave no reply drafts', async t => {

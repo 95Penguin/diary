@@ -31,7 +31,7 @@
         "android.permission.USE_FINGERPRINT"
       ],
       "package": "com.penguin95.shishi",
-      "versionCode": 16
+      "versionCode": 17
     },
     "web": {
       "output": "static",

@@ -27,8 +27,10 @@ import { AppDialog } from '@/components/app-dialog';
 import { showAppDialog } from '@/components/app-dialog-host';
 import { DraggableMediaItem } from '@/components/draggable-media-item';
 import { MediaThumbnail, MediaViewer, type JournalMedia } from '@/components/media-view';
-import { pickDraftMedia } from '@/utils/draft-media';
+import { DraftMediaDialog } from '@/components/draft-media-dialog';
+import { pickDraftMedia, type DraftMediaSource } from '@/utils/draft-media';
 import { inspectMediaFile } from '@/utils/media-metadata';
+import { recordAppError } from '@/utils/app-error-log';
 
 export default function EntryDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -42,10 +44,15 @@ function EntryDetail() {
   const [entry, setEntry] = useState<Entry | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const mounted = useRef(false);
+  const focused = useRef(false);
+  const loadRequest = useRef(0);
   const updatingFavorite = useRef(false);
   const media = useMediaTask();
   const [sending, setSending] = useState(false);
-  const reply = useReplyDraft(id, sending || media.busy);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const savingEditRef = useRef(false);
+  const reply = useReplyDraft(id, sending || media.busy || savingEdit, !loading && !loadError && !entry);
   const { text: followUp, images: followUpImages } = reply.draft;
   const sendingRef = useRef(false);
   const locked = sending || media.busy || reply.state === 'loading' || reply.state === 'readError';
@@ -79,8 +86,12 @@ function EntryDetail() {
   const [compressionStatus, setCompressionStatus] = useState<string | null>(null);
   const [litLocation, setLitLocation] = useState(lit ?? '');
 
-  useEffect(() => () => {
-    if (compressionTimerRef.current) clearTimeout(compressionTimerRef.current);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (compressionTimerRef.current) clearTimeout(compressionTimerRef.current);
+    };
   }, []);
 
   function showCompressionResult(message: string) {
@@ -100,22 +111,36 @@ function EntryDetail() {
   }, [entry, followUpId, match]);
 
   const load = useCallback(async () => {
+    if (!focused.current) return;
+    const request = ++loadRequest.current;
     if (!id) { setLoading(false); return; }
     try {
       const [nextEntry, order, links] = await Promise.all([
         getEntry(db, id), getFollowUpOrder(db), countEntryLinks(db, id).catch(() => 0),
       ]);
+      if (request !== loadRequest.current) return;
+      setLoadError(false);
       setLinkCount(links);
       setEntry(nextEntry);
       setFollowUpOrder(order);
+    } catch (error) {
+      if (request === loadRequest.current) throw error;
+    } finally {
+      if (request === loadRequest.current) setLoading(false);
     }
-    finally { setLoading(false); }
   }, [db, id]);
   const reload = useCallback(() => {
     setLoadError(false);
     void load().catch(() => setLoadError(true));
   }, [load]);
-  useFocusEffect(reload);
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    reload();
+    return () => {
+      focused.current = false;
+      loadRequest.current++;
+    };
+  }, [reload]));
 
   function jumpToFollowUps() {
     Keyboard.dismiss();
@@ -141,33 +166,48 @@ function EntryDetail() {
     }
   }
 
+  function showReplyDialog(title: string, message: string) {
+    if (focused.current) return showAppDialog({ title, message });
+  }
+
   async function addFollowUp() {
-    if (!entry || locked || media.running.current || sendingRef.current || reply.state === 'conflict') return;
+    if (!focused.current || !entry || locked || media.running.current || sendingRef.current || reply.state === 'conflict') return;
     const draft = reply.latest.current;
     if (!draft.text.trim() && !draft.images.length) return;
     sendingRef.current = true;
     setSending(true);
+    let committed = false;
     try {
       if (!await reply.flush() || draft !== reply.latest.current) return;
       for (const image of draft.images) {
         const file = await inspectMediaFile(image.uri);
         if (!file.exists || (Platform.OS !== 'web' && !file.bytes)) {
-          await showAppDialog({ title: '后续附件已丢失', message: '请移除或重新选择缺失的附件后再发送。' });
+          await showReplyDialog('后续附件已丢失', '请移除或重新选择缺失的附件后再发送。');
           return;
         }
       }
       await createFollowUpWithImages(db, entry.id, draft.text, draft.images, draft);
-      reply.sent();
-      Keyboard.dismiss();
-      try { await load(); }
-      catch { await showAppDialog({ title: '已保存', message: '后续已保存，重新进入这一刻即可查看。' }); }
+      committed = true;
+      if (!mounted.current) return;
+      const cleared = reply.sent(draft);
+      // A pushed screen owns the keyboard. Refocusing reloads this entry.
+      if (!focused.current) return;
+      if (cleared) Keyboard.dismiss();
+      await load();
     } catch (error) {
-      if (error instanceof Error && error.message === 'reply-draft-changed') {
-        await showAppDialog({ title: '后续已更新', message: '其他页面的修改已保留。请复制需要保留的文字，重新进入这条记录。' });
-        return;
+      if (committed) {
+        void recordAppError('follow-up.refresh', error);
+        await showReplyDialog('已保存', '后续已保存，重新进入这一刻即可查看。');
+      } else if (error instanceof Error && error.message === 'reply-draft-changed') {
+        await showReplyDialog('后续已更新', '其他页面的修改已保留。请复制需要保留的文字，重新进入这条记录。');
+      } else {
+        void recordAppError('follow-up.send', error);
+        await showReplyDialog('未能发送后续', '已保留当前内容，请检查后再试。');
       }
-      await showAppDialog({ title: '未能发送后续', message: '已保留当前内容，请检查后再试。' });
-    } finally { sendingRef.current = false; setSending(false); }
+    } finally {
+      sendingRef.current = false;
+      if (mounted.current) setSending(false);
+    }
   }
 
   function reorderFollowUpImage(from: number, to: number) {
@@ -178,11 +218,11 @@ function EntryDetail() {
     reply.change({ images });
   }
 
-  async function addMedia(camera: boolean) {
+  async function addMedia(source: DraftMediaSource) {
     if (locked || sendingRef.current) return;
     await media.run(async () => {
       try {
-        const result = await pickDraftMedia(5 - followUpImages.length, preferences.imageSaveQuality, camera, setCompressionStatus);
+        const result = await pickDraftMedia(5 - followUpImages.length, preferences.imageSaveQuality, source, setCompressionStatus);
         if (!result) { setCompressionStatus(null); return; }
         reply.change({ images: [...followUpImages, ...result.images] });
         await reply.flush();
@@ -263,29 +303,76 @@ function EntryDetail() {
     setConfirmingFollowUpDelete(false);
   }
 
+  function closeFollowUpEdit() {
+    if (savingEditRef.current) return;
+    setEditingFollowUp(null);
+    setEditValue('');
+    setEditFollowUpImages([]);
+  }
+
   async function saveFollowUpEdit() {
-    if (!editingFollowUp || (!editValue.trim() && !editFollowUpImages.length)) return;
+    if (!editingFollowUp || savingEditRef.current || (!editValue.trim() && !editFollowUpImages.length)) return;
+    savingEditRef.current = true;
+    setSavingEdit(true);
     let removedUris: string[];
     try {
       removedUris = await updateFollowUpWithImages(db, editingFollowUp.id, editValue, editFollowUpImages);
-    } catch { await showAppDialog({ title: '保存失败', message: '这条后续没有保存，请稍后重试。' }); return; }
+    } catch (error) {
+      if (error instanceof Error && error.message === 'follow-up-no-longer-available') {
+        await showReplyDialog('后续已被删除', '如需保留这次修改，请先复制文字。');
+      } else {
+        await showReplyDialog('保存失败', '这条后续没有保存，请稍后重试。');
+      }
+      return;
+    } finally {
+      savingEditRef.current = false;
+      if (mounted.current) setSavingEdit(false);
+    }
     removedUris.forEach(deleteJournalImage);
-    setEditingFollowUp(null); setEditValue(''); setEditFollowUpImages([]);
-    try { await load(); }
-    catch { await showAppDialog({ title: '已保存', message: '修改已经保存，但页面暂时没有刷新出来。重新进入这一刻即可看到。' }); }
+    if (!mounted.current) return;
+    closeFollowUpEdit();
+    setEntry(current => current && {
+      ...current, followUps: current.followUps.map(item => item.id === editingFollowUp.id
+        ? { ...item, content: editValue.trim(), images: editFollowUpImages } : item),
+    });
+    await load().catch(error => recordAppError('follow-up.refresh', error));
+  }
+
+  async function removeFollowUp() {
+    if (!followUpAction) return;
+    let removedUris: string[];
+    try {
+      removedUris = await deleteFollowUp(db, followUpAction.id);
+    } catch {
+      await showReplyDialog('删除失败', '这条后续暂时无法删除，请稍后重试。');
+      return;
+    }
+    removedUris.forEach(deleteJournalImage);
+    if (!mounted.current) return;
+    setFollowUpAction(null);
+    setConfirmingFollowUpDelete(false);
+    setEntry(current => current && {
+      ...current, followUps: current.followUps.filter(item => item.id !== followUpAction.id),
+    });
+    await load().catch(error => recordAppError('follow-up.refresh', error));
   }
 
   if (loading || loadError || !entry) return <SafeAreaView style={[styles.safe, { backgroundColor: readingTheme.background }]}>
     <PageHeader title="这一刻" />
     {loading ? <PageLoading /> : loadError ? <LoadError title="记录暂时没有加载出来" onRetry={() => { setLoading(true); reload(); }} />
-      : <PageState title="记录不存在" />}
+      : followUp && (reply.state === 'writeError' || reply.state === 'conflict')
+        ? <ScrollView contentContainerStyle={styles.scroll}>
+          <Text style={{ color: readingTheme.text }}>记录不存在，后续未能暂存。离开前可长按复制文字。</Text>
+          <Text selectable style={[styles.content, { color: readingTheme.text }]}>{followUp}</Text>
+        </ScrollView>
+        : <PageState title="记录不存在" />}
   </SafeAreaView>;
 
   return <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <PageHeader title="这一刻" expandedRight right={
         <View style={styles.headerActions}>
-          {followUpJumpVisible ? <Pressable accessibilityRole="button" accessibilityLabel={`跳到后续，共 ${entry.followUps.length} 条`} onPress={jumpToFollowUps} hitSlop={{ top: 8, bottom: 8, right: 2, left: 6 }} style={[styles.followUpJump, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[styles.followUpJumpText, { color: readingTheme.accent }]}>↓ 后续 {entry.followUps.length}</Text></Pressable> : null}
+          {followUpJumpVisible && entry.followUps.length > 0 ? <Pressable accessibilityRole="button" accessibilityLabel={`跳到后续，共 ${entry.followUps.length} 条`} onPress={jumpToFollowUps} hitSlop={{ top: 8, bottom: 8, right: 2, left: 6 }} style={[styles.followUpJump, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[styles.followUpJumpText, { color: readingTheme.accent }]}>↓ 后续 {entry.followUps.length}</Text></Pressable> : null}
           <Pressable accessibilityRole="button" accessibilityLabel={entry.favoritedAt ? '取消收藏' : '收藏'} onPress={() => void toggleFavorite()} hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }} style={styles.favoriteButton}><SymbolView name={{ ios: entry.favoritedAt ? 'bookmark.fill' : 'bookmark', android: entry.favoritedAt ? 'bookmark' : 'bookmark_border', web: entry.favoritedAt ? 'bookmark' : 'bookmark_border' }} size={19} tintColor={entry.favoritedAt ? readingTheme.accent : readingTheme.secondary} /></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="记录操作" onPress={openEntryMenu} hitSlop={{ top: 10, bottom: 10, left: 2, right: 10 }}><Text style={[styles.menu, { color: readingTheme.secondary }]}>•••</Text></Pressable>
         </View>
@@ -323,6 +410,9 @@ function EntryDetail() {
         </View>)}</> : null}
       </ScrollView>
       <View style={[styles.inputArea, { backgroundColor: readingTheme.background, borderTopColor: readingTheme.border }]}>
+        {reply.recovered && <Text accessibilityLiveRegion="polite" style={{ color: readingTheme.secondary, fontSize: 12 }}>
+          暂存内容异常，已保留原始数据。请核对后再发送。
+        </Text>}
         {['readError', 'writeError', 'conflict'].includes(reply.state) && <Pressable accessibilityRole="button" onPress={() => void retryReply()} style={{ minHeight: 40, justifyContent: 'center' }}>
           <Text accessibilityLiveRegion="polite" style={{ color: readingTheme.danger, fontSize: 12 }}>
             {reply.state === 'readError' ? '暂存内容读取失败，点此重试' : reply.state === 'conflict' ? '后续已在别处更新，点此处理' : '后续暂存失败，点此重试'}
@@ -335,14 +425,21 @@ function EntryDetail() {
         {compressionStatus ? <Text style={[styles.compressionStatus, { color: readingTheme.secondary }]}>{compressionStatus}</Text> : null}
         <View style={styles.inputBar}><TextInput multiline maxLength={2000} editable={!locked} value={followUp} onChangeText={text => reply.change({ text })} placeholder="写一条后续……" placeholderTextColor={readingTheme.secondary} textAlignVertical="top" style={[styles.input, { backgroundColor: readingTheme.surface, color: readingTheme.text, fontFamily: readingFontFamily }]} /><Pressable accessibilityLabel="添加后续图片或视频" disabled={followUpImages.length >= 5 || locked} hitSlop={6} onPress={() => setMediaMenuVisible(true)} style={[styles.imagePickerButton, { backgroundColor: readingTheme.surface, borderColor: readingTheme.border }]}><Text style={[styles.imagePickerText, { color: readingTheme.accent }]}>＋</Text></Pressable><Pressable accessibilityLabel="发送后续" disabled={(!followUp.trim() && !followUpImages.length) || locked || reply.state === 'conflict'} onPress={() => void addFollowUp()} style={styles.sendButton}><Text style={[styles.send, ((!followUp.trim() && !followUpImages.length) || locked || reply.state === 'conflict') && styles.disabled]}>{sending ? '发送中' : '发送'}</Text></Pressable></View>
       </View>
-      <Modal visible={Boolean(editingFollowUp)} transparent animationType="fade" onRequestClose={() => { setEditingFollowUp(null); setEditFollowUpImages([]); }}>
+      <Modal visible={Boolean(editingFollowUp)} transparent animationType="fade" onRequestClose={closeFollowUpEdit}>
         <KeyboardAvoidingView style={styles.modalKeyboard} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={styles.modalOverlay}><View style={[styles.modalCard, { backgroundColor: readingTheme.background }]}>
           <Text style={[styles.modalTitle, { color: readingTheme.text }]}>编辑</Text>
-          {editFollowUpImages.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.editMediaRow}>{editFollowUpImages.map((image, index) => <View key={image.id} style={styles.editMediaItem}><MediaThumbnail media={image} allowRuntimeVideoPoster style={styles.editMedia} /><Pressable accessibilityLabel={`删除第 ${index + 1} 个后续媒体`} hitSlop={8} onPress={() => setEditFollowUpImages((current) => current.filter((item) => item.id !== image.id))} style={styles.editMediaRemove}><Text style={styles.pendingRemoveText}>×</Text></Pressable></View>)}</ScrollView> : null}
-          <TextInput autoFocus multiline maxLength={2000} value={editValue} onChangeText={setEditValue} textAlignVertical="top" style={[styles.modalInput, { backgroundColor: readingTheme.surface, color: readingTheme.text, fontFamily: readingFontFamily }]} />
+          {editFollowUpImages.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.editMediaRow}>{editFollowUpImages.map((image, index) => <View key={image.id} style={styles.editMediaItem}><MediaThumbnail media={image} allowRuntimeVideoPoster style={styles.editMedia} /><Pressable disabled={savingEdit} accessibilityLabel={`删除第 ${index + 1} 个后续媒体`} hitSlop={8} onPress={() => setEditFollowUpImages((current) => current.filter((item) => item.id !== image.id))} style={styles.editMediaRemove}><Text style={styles.pendingRemoveText}>×</Text></Pressable></View>)}</ScrollView> : null}
+          <TextInput autoFocus multiline editable={!savingEdit} maxLength={2000} value={editValue} onChangeText={setEditValue} textAlignVertical="top" style={[styles.modalInput, { backgroundColor: readingTheme.surface, color: readingTheme.text, fontFamily: readingFontFamily }]} />
           {!editValue.trim() && !editFollowUpImages.length ? <Text style={[styles.editEmptyHint, { color: readingTheme.danger }]}>请保留文字或至少一个媒体；如需全部移除，可删除整条后续。</Text> : null}
-          <View style={styles.modalActions}><Pressable onPress={() => { setEditingFollowUp(null); setEditFollowUpImages([]); }}><Text style={[styles.modalCancel, { color: readingTheme.secondary }]}>取消</Text></Pressable><Pressable disabled={!editValue.trim() && !editFollowUpImages.length} onPress={() => void saveFollowUpEdit()}><Text style={[styles.modalSave, (!editValue.trim() && !editFollowUpImages.length) && styles.disabled]}>保存</Text></Pressable></View>
+          <View style={styles.modalActions}>
+            <Pressable disabled={savingEdit} onPress={closeFollowUpEdit}>
+              <Text style={[styles.modalCancel, { color: readingTheme.secondary }, savingEdit && styles.disabled]}>取消</Text>
+            </Pressable>
+            <Pressable disabled={savingEdit || (!editValue.trim() && !editFollowUpImages.length)} onPress={() => void saveFollowUpEdit()}>
+              <Text style={[styles.modalSave, (savingEdit || (!editValue.trim() && !editFollowUpImages.length)) && styles.disabled]}>{savingEdit ? '保存中' : '保存'}</Text>
+            </Pressable>
+          </View>
         </View></View>
         </KeyboardAvoidingView>
       </Modal>
@@ -365,8 +462,8 @@ function EntryDetail() {
       </Modal>
       <EntryActionModal visible={entryMenuVisible} onRelated={() => openRelated()} onClose={() => setEntryMenuVisible(false)} onEdit={editEntry} onDelete={deleteCurrentEntry} onHistory={() => { setEntryMenuVisible(false); router.push({ pathname: '/history/[id]', params: { id: entry.id } }); }} onShare={() => { setEntryMenuVisible(false); router.push(`/share-card?id=${encodeURIComponent(entry.id)}` as Href); }} />
       <AppDialog visible={Boolean(litLocation)} title="🍃 新地点已点亮" message={`你在“${litLocation}”留下了第一条足迹。`} onClose={() => setLitLocation('')} actions={[{ label: '继续记录', onPress: () => setLitLocation('') }, { label: '查看地图', tone: 'primary', onPress: () => { setLitLocation(''); const day = dateKey(entry.occurredAt); router.push(reviewRoute('footprint-map', { start: day, end: day })); } }]} />
-      <AppDialog visible={mediaMenuVisible} title="添加图片或视频" message="最多添加 5 个；拍照会打开系统相机，可切换照片或视频模式。" onClose={() => setMediaMenuVisible(false)} actions={[{ label: '相册', onPress: () => { setMediaMenuVisible(false); void addMedia(false); } }, { label: '拍照', onPress: () => { setMediaMenuVisible(false); void addMedia(true); } }]} />
-      <AppDialog visible={Boolean(followUpAction)} title={confirmingFollowUpDelete ? '删除这条后续？' : '后续操作'} message={confirmingFollowUpDelete ? '删除后将无法恢复。' : undefined} onClose={() => { setFollowUpAction(null); setConfirmingFollowUpDelete(false); }} actions={confirmingFollowUpDelete ? [{ label: '取消', onPress: () => setConfirmingFollowUpDelete(false) }, { label: '删除', tone: 'danger', onPress: async () => { if (!followUpAction) return; try { const images = await deleteFollowUp(db, followUpAction.id); images.forEach(deleteJournalImage); setFollowUpAction(null); setConfirmingFollowUpDelete(false); await load(); } catch { await showAppDialog({ title: '删除失败', message: '这条后续暂时无法删除，请稍后重试。' }); } } }] : [{ label: '编辑', tone: 'primary', onPress: () => { if (!followUpAction) return; setEditingFollowUp(followUpAction); setEditValue(followUpAction.content); setEditFollowUpImages(followUpAction.images); setFollowUpAction(null); } }, { label: '删除', tone: 'danger', onPress: () => setConfirmingFollowUpDelete(true) }]} />
+      <DraftMediaDialog visible={mediaMenuVisible} limit={5} onClose={() => setMediaMenuVisible(false)} onSelect={addMedia} />
+      <AppDialog visible={Boolean(followUpAction)} title={confirmingFollowUpDelete ? '删除这条后续？' : '后续操作'} message={confirmingFollowUpDelete ? '删除后将无法恢复。' : undefined} onClose={() => { setFollowUpAction(null); setConfirmingFollowUpDelete(false); }} actions={confirmingFollowUpDelete ? [{ label: '取消', onPress: () => setConfirmingFollowUpDelete(false) }, { label: '删除', tone: 'danger', onPress: removeFollowUp }] : [{ label: '编辑', tone: 'primary', onPress: () => { if (!followUpAction) return; setEditingFollowUp(followUpAction); setEditValue(followUpAction.content); setEditFollowUpImages(followUpAction.images); setFollowUpAction(null); } }, { label: '删除', tone: 'danger', onPress: () => setConfirmingFollowUpDelete(true) }]} />
     </KeyboardAvoidingView>
   </SafeAreaView>;
 }

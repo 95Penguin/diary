@@ -10,8 +10,9 @@ export type AppDialogRequest = {
 
 type PendingDialog = AppDialogRequest & { resolve: (value: string | null) => void };
 
+type DialogListener = (dialog: PendingDialog | null) => void;
 const queue: PendingDialog[] = [];
-let listener: ((dialog: PendingDialog | null) => void) | null = null;
+let listener: DialogListener | null = null;
 let active: PendingDialog | null = null;
 
 function publishNext() {
@@ -27,25 +28,36 @@ export function showAppDialog(request: AppDialogRequest) {
   });
 }
 
-function completeDialog(value: string | null) {
-  const current = active;
+function subscribe(host: DialogListener) {
+  listener = host;
+  if (active) host(active);
+  else publishNext();
+  return () => {
+    if (listener !== host) return;
+    listener = null;
+    // Database recovery may replace the whole screen tree. Cancel its
+    // outstanding requests just like dismissing them with the back button.
+    active?.resolve(null);
+    active = null;
+    for (const pending of queue.splice(0)) pending.resolve(null);
+  };
+}
+
+function completeDialog(host: DialogListener, dialog: PendingDialog | null, value: string | null) {
+  // A delayed native close or press belongs to the dialog that rendered it.
+  if (!dialog || dialog !== active || listener !== host) return;
   active = null;
-  listener?.(null);
-  current?.resolve(value);
+  host(null);
+  dialog.resolve(value);
   requestAnimationFrame(publishNext);
 }
 
 export function AppDialogHost() {
   const [dialog, setDialog] = useState<PendingDialog | null>(null);
-
-  useEffect(() => {
-    listener = setDialog;
-    publishNext();
-    return () => { listener = null; };
-  }, []);
+  useEffect(() => subscribe(setDialog), []);
 
   function finish(value: string | null) {
-    completeDialog(value);
+    completeDialog(setDialog, dialog, value);
   }
 
   const actions = dialog?.actions ?? [{ label: '知道了', value: 'ok', tone: 'primary' as const }];

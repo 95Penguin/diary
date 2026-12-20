@@ -4,8 +4,8 @@ function normalizeParams(args) {
   return args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
 }
 
-export function createTestDatabase() {
-  const sqlite = new DatabaseSync(':memory:');
+export function createTestDatabase(path = ':memory:') {
+  const sqlite = new DatabaseSync(path);
 
   const db = {
     async execAsync(sql) {

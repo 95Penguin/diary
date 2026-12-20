@@ -7,7 +7,7 @@ import { createId, parseJsonArray } from './row-helpers.ts';
 import type { Entry, EntryInput, EntryVersion, FootprintEntry, JournalMediaType, JournalStats, MemoryEntryIndex, PendingFootprintEntry, PendingLocationGroup } from '@/domain/journal';
 import { findLocationDuplicates, type LocationDuplicateSuggestion } from '../utils/location-duplicates.ts';
 import { FOOTPRINT_CATEGORIES, footprintPoint } from '../utils/footprint.ts';
-import { cleanupOrphanMediaMetadata, deleteMediaMetadataForUris } from './media-maintenance.ts';
+import { cleanupOrphanMediaMetadata, releaseUnusedMedia } from './media-maintenance.ts';
 import { publishJournalDataChange } from '../utils/journal-data-events.ts';
 import { attachFollowUps, type EntryRow, type EntryVersionRow, type TagRow } from './entry-rows.ts';
 import { withWriteTransaction } from './write-transaction.ts';
@@ -812,7 +812,8 @@ export async function getJournalStats(db: SQLiteDatabase): Promise<JournalStats>
   const row = await db.getFirstAsync<JournalStats>(`
     SELECT
       (SELECT COUNT(*) FROM entries WHERE deleted_at IS NULL) AS entries,
-      (SELECT COUNT(*) FROM follow_ups WHERE deleted_at IS NULL) AS followUps,
+      (SELECT COUNT(*) FROM follow_ups f JOIN entries e ON e.id = f.entry_id
+       WHERE f.deleted_at IS NULL AND e.deleted_at IS NULL) AS followUps,
       ((SELECT COUNT(*) FROM entry_images i JOIN entries e ON e.id = i.entry_id WHERE e.deleted_at IS NULL)
        + (SELECT COUNT(*) FROM follow_up_images i
           JOIN follow_ups f ON f.id = i.follow_up_id
@@ -900,7 +901,9 @@ export async function createFollowUpWithImages(
       createId(), id, image.uri, image.width, image.height, index, now, image.mediaType ?? 'image', image.pairedVideoUri ?? null, image.duration ?? null, image.thumbnailUri ?? null,
     );
     await clearReplyDraft(txn, entryId);
-  });
+  }, async () => Boolean(await db.getFirstAsync(
+    'SELECT 1 FROM follow_ups WHERE id = ? AND entry_id = ?', id, entryId,
+  )));
   publishJournalDataChange('entries', 'media');
   return id;
 }
@@ -931,33 +934,44 @@ export async function updateFollowUpWithImages(
   const now = new Date().toISOString();
   await db.withTransactionAsync(async () => {
     const txn = db;
-    await txn.runAsync(
-      'UPDATE follow_ups SET content = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+    const updated = await txn.runAsync(
+      `UPDATE follow_ups SET content = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL
+       AND EXISTS (SELECT 1 FROM entries WHERE id = follow_ups.entry_id AND deleted_at IS NULL)`,
       content.trim(), now, id,
     );
+    if (!updated.changes) throw new Error('follow-up-no-longer-available');
     await txn.runAsync('DELETE FROM follow_up_images WHERE follow_up_id = ?', id);
     for (const [index, image] of images.entries()) await txn.runAsync(
       'INSERT INTO follow_up_images (id, follow_up_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       image.id ?? createId(), id, image.uri, image.width, image.height, index, image.id ? existingById.get(image.id)?.created_at ?? now : now, image.mediaType ?? 'image', image.pairedVideoUri ?? null, image.duration ?? null, image.thumbnailUri ?? null,
     );
   });
-  await cleanupOrphanMediaMetadata(db).catch(() => undefined);
   publishJournalDataChange('entries', 'media');
-  return removedUris;
+  return releaseUnusedMedia(db, removedUris);
 }
 
 export async function deleteFollowUp(db: SQLiteDatabase, id: string) {
-  const images = await db.getAllAsync<{ uri: string }>(
-    `SELECT uri FROM follow_up_images WHERE follow_up_id = ?
-     UNION ALL SELECT paired_video_uri AS uri FROM follow_up_images WHERE follow_up_id = ? AND paired_video_uri IS NOT NULL
-     UNION ALL SELECT thumbnail_uri AS uri FROM follow_up_images WHERE follow_up_id = ? AND thumbnail_uri IS NOT NULL`,
-    id, id, id,
-  );
   const now = new Date().toISOString();
-  await db.runAsync('UPDATE follow_ups SET deleted_at = ?, updated_at = ? WHERE id = ?', now, now, id);
-  await deleteMediaMetadataForUris(db, images.map((image) => image.uri)).catch(() => undefined);
+  const removedUris: string[] = [];
+  let deleted = false;
+  await db.withTransactionAsync(async () => {
+    const result = await db.runAsync(
+      `UPDATE follow_ups SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL
+       AND EXISTS (SELECT 1 FROM entries WHERE id = follow_ups.entry_id AND deleted_at IS NULL)`, now, now, id,
+    );
+    if (!result.changes) return;
+    const images = await db.getAllAsync<{ uri: string; paired_video_uri: string | null; thumbnail_uri: string | null }>(
+      'SELECT uri, paired_video_uri, thumbnail_uri FROM follow_up_images WHERE follow_up_id = ?', id,
+    );
+    for (const image of images) {
+      for (const uri of [image.uri, image.paired_video_uri, image.thumbnail_uri]) if (uri) removedUris.push(uri);
+    }
+    await db.runAsync('DELETE FROM follow_up_images WHERE follow_up_id = ?', id);
+    deleted = true;
+  });
+  if (!deleted) return [];
   publishJournalDataChange('entries', 'media');
-  return images.map((image) => image.uri);
+  return releaseUnusedMedia(db, removedUris);
 }
 
 export async function replaceEntryImages(

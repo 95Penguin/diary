@@ -386,7 +386,7 @@ export async function materializeZipBackupFile(uri: string, onProgress?: ZipBack
       onProgress?.(completed, total);
       appPreferences = { ...appPreferences, avatarLocalUri };
     }
-    return { backup: { ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences }, createdUris };
+    return { backup: { ...backup, drafts, images, followUpImages: backup.followUpImages && followUpImages, timeCapsuleImages, appPreferences }, createdUris };
   } catch (error) {
     createdUris.forEach(deleteJournalImage);
     throw error;
@@ -447,7 +447,7 @@ export async function materializeZipBackup(bytes: Uint8Array, onProgress?: ZipBa
       onProgress?.(completed, total);
       appPreferences = { ...appPreferences, avatarLocalUri };
     }
-    return { backup: { ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences }, createdUris };
+    return { backup: { ...backup, drafts, images, followUpImages: backup.followUpImages && followUpImages, timeCapsuleImages, appPreferences }, createdUris };
   } catch (error) {
     createdUris.forEach(deleteJournalImage);
     throw error;

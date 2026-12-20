@@ -1,23 +1,42 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { createTestDatabase } from './sqlite-test-adapter.mjs';
 import { migrateDatabase } from '../src/database/migrate.ts';
 import {
-  createEntry, createFollowUpWithImages, createJournalExport, deleteEntry, getPendingText,
+  cleanupExpiredTrash, createEntry, createFollowUpWithImages, createJournalExport, deleteEntry, getEntry, getPendingText,
   listEntryPage, listReferencedMediaUris, permanentlyDeleteEntry, searchEntrySummaries, setPendingText,
 } from '../src/database/journal-repository.ts';
-import { readReplyDraft, saveReplyDraft } from '../src/database/follow-up-draft.ts';
+import { loadReplyDraft, readReplyDraft, saveReplyDraft } from '../src/database/follow-up-draft.ts';
 import { listDayMoments } from '../src/database/day-review.ts';
 import { runDataHealthCheck } from '../src/database/data-health.ts';
 import { buildPixelGroups, pixelGridRows } from '../src/utils/time-pixel-display.ts';
 import { noteMarkerColor, TIME_PIXEL_PALETTE } from '../src/utils/time-pixel-colors.ts';
 import { summarySearchFilters } from '../src/utils/summary-period.ts';
 import { dateKey, formatNightTime, parseLocalDateTime } from '../src/utils/date.ts';
+import { subscribeToJournalDataChanges } from '../src/utils/journal-data-events.ts';
 
 async function setup(t) {
   const db = createTestDatabase();
   t.after(() => db.close());
   await migrateDatabase(db);
+  return db;
+}
+
+// Expo opens and closes a separate native connection for each exclusive write.
+async function setupWithSeparateWriter(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'shishi-reply-'));
+  const path = join(dir, 'test.db');
+  const db = createTestDatabase(path);
+  t.after(() => { db.close(); rmSync(dir, { recursive: true }); });
+  await migrateDatabase(db);
+  db.withExclusiveTransactionAsync = async task => {
+    const writer = createTestDatabase(path);
+    try { await writer.withExclusiveTransactionAsync(task); }
+    finally { writer.close(); }
+  };
   return db;
 }
 
@@ -55,6 +74,114 @@ test('pending reply migrates from text, stays local and survives interruption du
   assert.equal(moment.thumbnail.thumbnailUri, image.thumbnailUri);
   assert.equal(moment.media, 1);
   await assert.rejects(send, /reply-draft-changed/);
+});
+
+test('a connection close error after commit does not prompt a duplicate reply', async t => {
+  const db = await setupWithSeparateWriter(t);
+  const id = await createEntry(db, { content: '日记', occurredAt });
+  const existing = await createFollowUpWithImages(db, id, '已有后续', []);
+  const text = { text: '123', images: [] };
+  await saveReplyDraft(db, id, null, text);
+  const changes = [];
+  t.after(subscribeToJournalDataChanges(domains => changes.push([...domains])));
+  const send = () => createFollowUpWithImages(db, id, text.text, [], text);
+  const transaction = db.withExclusiveTransactionAsync;
+  db.withExclusiveTransactionAsync = async task => {
+    await transaction(task);
+    throw new Error('closeAsync failed');
+  };
+  const replyId = await send();
+  assert.equal(await readReplyDraft(db, id), null);
+  await assert.rejects(send, /reply-draft-changed/);
+  assert.deepEqual(changes, [['entries', 'media']]);
+  const entry = await getEntry(db, id);
+  assert.deepEqual(entry.followUps.map(reply => reply.id).sort(), [existing, replyId].sort());
+  assert.ok(await db.getFirstAsync("SELECT 1 FROM entry_search WHERE entry_search MATCH '123' AND entry_id = ?", id));
+});
+
+test('a rejected close after autosave or clearing a draft is checked on the reader', async t => {
+  const db = await setupWithSeparateWriter(t);
+  const id = await createEntry(db, { content: '日记', occurredAt });
+  const transaction = db.withExclusiveTransactionAsync;
+  db.withExclusiveTransactionAsync = async task => {
+    await transaction(task);
+    throw Error('close failed');
+  };
+  assert.deepEqual(await saveReplyDraft(db, id, null, draft), draft);
+  await assert.rejects(saveReplyDraft(db, id, null, draft), /reply-draft-changed/);
+  assert.equal(await saveReplyDraft(db, id, draft, { text: '', images: [] }), null);
+  db.withExclusiveTransactionAsync = task => transaction(async txn => {
+    await task(txn);
+    throw Error('commit failed');
+  });
+  await assert.rejects(saveReplyDraft(db, id, null, draft), /commit failed/);
+  assert.equal(await readReplyDraft(db, id), null);
+});
+
+test('corrupt replies retain their original data and attachment references without blocking healthy drafts', async t => {
+  const db = await setup(t);
+  const id = await createEntry(db, { content: '日记', occurredAt });
+  const second = id + ':2';
+  await db.runAsync('UPDATE entries SET id=? WHERE id=?', second,
+    await createEntry(db, { content: '第二篇', occurredAt }));
+  const healthy = await createEntry(db, { content: '第三篇', occurredAt });
+  await saveReplyDraft(db, healthy, null, draft);
+  const broken = JSON.stringify({ text: '保留文字', images: [image, { uri: 'file:///damaged.jpg' }] });
+  const truncated = '{"images":[{"uri":"file:///truncated.jpg"';
+  await db.runAsync('INSERT INTO kv_store (key,value) VALUES (?,?),(?,?)',
+    'reply-draft:' + id, broken, 'reply-draft:' + second, truncated);
+  const retained = new Set([image.uri, image.thumbnailUri, 'file:///damaged.jpg', 'file:///truncated.jpg']);
+  assert.deepEqual(new Set(await listReferencedMediaUris(db)), retained);
+  assert.deepEqual(await loadReplyDraft(db, id), { recovered: true, draft: { ...draft, text: '保留文字' } });
+  assert.deepEqual(await loadReplyDraft(db, second), { recovered: true, draft: null });
+  await saveReplyDraft(db, second, null, { text: '可以再写', images: [] });
+  assert.deepEqual(new Set(await listReferencedMediaUris(db)), retained);
+  const archived = async () => (await db.getAllAsync("SELECT value FROM kv_store WHERE key GLOB 'reply-recovery-*:*'")).map(row => row.value);
+  assert.deepEqual(new Set(await archived()), new Set([broken, truncated]));
+  assert.ok(!JSON.stringify(await createJournalExport(db, true)).includes('damaged.jpg'));
+  await deleteEntry(db, id);
+  assert.deepEqual(await permanentlyDeleteEntry(db, id), ['file:///damaged.jpg']);
+  assert.deepEqual(await archived(), [truncated]);
+  await deleteEntry(db, second);
+  await db.runAsync("UPDATE entries SET deleted_at = '2000-01-01' WHERE id = ?", second);
+  await cleanupExpiredTrash(db);
+  assert.deepEqual(await archived(), []);
+});
+
+test('recovery never replaces a draft updated or removed while opening the entry', async t => {
+  const db = await setup(t);
+  const id = await createEntry(db, { content: '日记', occurredAt });
+  const key = 'reply-draft:' + id;
+  const transaction = db.withExclusiveTransactionAsync;
+  for (const value of [draft, null]) {
+    await db.runAsync('INSERT OR REPLACE INTO kv_store (key,value) VALUES (?,?)', key, '{"text":"旧内容"}');
+    db.withExclusiveTransactionAsync = async task => {
+      if (value) await db.runAsync('UPDATE kv_store SET value=? WHERE key=?', JSON.stringify(value), key);
+      else await db.runAsync('DELETE FROM kv_store WHERE key=?', key);
+      await transaction(task);
+    };
+    assert.deepEqual(await loadReplyDraft(db, id), { recovered: false, draft: value });
+    assert.deepEqual(await readReplyDraft(db, id), value);
+  }
+});
+
+test('a failed commit keeps the draft even when an identical reply already exists', async t => {
+  const db = await setupWithSeparateWriter(t);
+  const id = await createEntry(db, { content: '日记', occurredAt });
+  const text = { text: '123', images: [] };
+  await createFollowUpWithImages(db, id, text.text, []);
+  await saveReplyDraft(db, id, null, text);
+  const changes = [];
+  t.after(subscribeToJournalDataChanges(domains => changes.push([...domains])));
+  const transaction = db.withExclusiveTransactionAsync;
+  db.withExclusiveTransactionAsync = task => transaction(async txn => {
+    await task(txn);
+    throw new Error('commit failed');
+  });
+  await assert.rejects(createFollowUpWithImages(db, id, text.text, [], text), /commit failed/);
+  assert.deepEqual(changes, []);
+  assert.deepEqual(await readReplyDraft(db, id), text);
+  assert.equal((await db.getFirstAsync('SELECT count(*) AS n FROM follow_ups')).n, 1);
 });
 
 test('stale pages cannot overwrite, post or resurrect deleted drafts, including media-only replies', async t => {

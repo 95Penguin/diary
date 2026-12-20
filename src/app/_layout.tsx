@@ -1,9 +1,9 @@
 import { router, Stack } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
-import { SQLiteProvider } from 'expo-sqlite';
+import { SQLiteProvider, type SQLiteDatabase, type SQLiteOpenOptions } from 'expo-sqlite';
 import { StatusBar } from 'expo-status-bar';
-import { Component, type ErrorInfo, type ReactNode, Suspense, useEffect, useState } from 'react';
+import { Component, type ErrorInfo, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, InteractionManager, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
@@ -11,7 +11,7 @@ import { BackupTasks } from '@/components/backup-tasks';
 import { AppLockGate } from '@/components/app-lock-gate';
 import { AppDialogHost } from '@/components/app-dialog-host';
 import { migrateDatabase } from '@/database/migrate';
-import { installDatabaseRecovery, subscribeToDatabaseRecovery } from '@/database/database-recovery';
+import { installDatabaseRecovery, releaseDatabaseRecovery, subscribeToDatabaseRecovery } from '@/database/database-recovery';
 import { cleanupOrphanMediaMetadata } from '@/database/media-maintenance';
 import { useAppFonts } from '@/hooks/use-app-fonts';
 import { AppPreferencesProvider, useAppPreferences } from '@/preferences/app-preferences';
@@ -42,28 +42,67 @@ export default function RootLayout() {
   );
 }
 
+// Each native provider owns its connection. Let SQLite close its own FTS5
+// statements, including on the connections inherited by exclusive transactions.
+const databaseOptions: SQLiteOpenOptions | undefined = Platform.OS === 'web'
+  ? undefined
+  : { useNewConnection: true, finalizeUnusedStatementsBeforeClosing: false };
+
 function RecoveringDatabaseProvider() {
   const [generation, setGeneration] = useState(0);
+  const [readyGeneration, setReadyGeneration] = useState<number | null>(null);
+  const session = useRef<{ generation: number; db?: SQLiteDatabase } | null>(null);
   useEffect(() => subscribeToDatabaseRecovery((error) => {
     void recordAppError('database.auto-recover', error);
     setGeneration((value) => value + 1);
   }), []);
-  return <SQLiteProvider key={generation} databaseName="shishi.db" onInit={initializeDatabase} useSuspense>
-    <AppPreferencesProvider><BackupTasks /><AppLockGate><AppStack /><AppDialogHost /></AppLockGate></AppPreferencesProvider>
-  </SQLiteProvider>;
+  useEffect(() => {
+    session.current = { generation };
+    return () => {
+      if (session.current?.db) releaseDatabaseRecovery(session.current.db);
+      session.current = null;
+    };
+  }, [generation]);
+  const initialize = useCallback(async (db: SQLiteDatabase) => {
+    const owner = session.current;
+    const startedAt = startupTimer();
+    try {
+      if (!owner || owner.generation !== generation) throw new Error('database-initialization-cancelled');
+      await migrateDatabase(db);
+      if (session.current !== owner) throw new Error('database-initialization-cancelled');
+      owner.db = db;
+      installDatabaseRecovery(db);
+    } catch (error) {
+      // SDK 57 only takes ownership of the connection once onInit resolves.
+      try { await db.closeAsync(); }
+      catch (closeError) { void recordAppError('database.close-after-init', closeError); }
+      throw error;
+    }
+    finishStartupMetric('database', startedAt);
+    startDatabaseTasks(db, () => session.current === owner);
+    setReadyGeneration(generation);
+  }, [generation]);
+
+  // SDK 57's Suspense provider caches even rejected opens across remounts.
+  // The effect-based provider opens on mount and closes on unmount.
+  return <>
+    {readyGeneration !== generation && <LoadingFallback />}
+    <SQLiteProvider key={generation} databaseName="shishi.db" options={databaseOptions} onInit={initialize}>
+      <AppPreferencesProvider><BackupTasks /><AppLockGate><AppStack /><AppDialogHost /></AppLockGate></AppPreferencesProvider>
+    </SQLiteProvider>
+  </>;
 }
 
-async function initializeDatabase(db: Parameters<typeof migrateDatabase>[0]) {
-  const startedAt = startupTimer();
-  await migrateDatabase(db);
-  installDatabaseRecovery(db);
-  finishStartupMetric('database', startedAt);
+function startDatabaseTasks(db: SQLiteDatabase, isCurrent: () => boolean) {
   InteractionManager.runAfterInteractions(() => {
     void (async () => {
+      if (!isCurrent()) return;
       try { await cleanupOrphanMediaMetadata(db); }
       catch (error) { void recordAppError('media-metadata-cleanup', error); }
+      if (!isCurrent()) return;
       try { await backfillImageThumbnails(db); }
       catch (error) { void recordAppError('image-thumbnail-backfill', error); console.warn('Image thumbnail backfill failed', error); }
+      if (!isCurrent()) return;
       try { await backfillVideoThumbnails(db); }
       catch (error) { void recordAppError('video-thumbnail-backfill', error); console.warn('Video thumbnail backfill failed', error); }
     })();

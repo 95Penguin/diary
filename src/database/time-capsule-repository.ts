@@ -121,7 +121,9 @@ export async function createTimeCapsuleReply(db: SQLiteDatabase, capsuleId: stri
     if (!result.changes) throw new Error('capsule-not-opened');
     // Don't delete a newer edit that was saved while this reply was sending.
     await txn.runAsync('DELETE FROM kv_store WHERE key = ? AND value = ?', REPLY_DRAFT + capsuleId, content);
-  });
+  }, async () => Boolean(await db.getFirstAsync(
+    'SELECT 1 FROM time_capsule_replies WHERE id = ? AND capsule_id = ?', id, capsuleId,
+  )));
   return id;
 }
 

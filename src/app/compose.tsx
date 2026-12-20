@@ -28,7 +28,8 @@ import { showAppDialog } from '@/components/app-dialog-host';
 import { DraggableMediaItem } from '@/components/draggable-media-item';
 import { MediaThumbnail, MediaViewer } from '@/components/media-view';
 import { JOURNAL_MOODS, JOURNAL_WEATHERS } from '@/domain/journal-metadata';
-import { pickDraftMedia } from '@/utils/draft-media';
+import { DraftMediaDialog } from '@/components/draft-media-dialog';
+import { pickDraftMedia, type DraftMediaSource } from '@/utils/draft-media';
 import { LocationPickerModal } from '@/components/location-picker-modal';
 import { applyJournalTemplate, JOURNAL_TEMPLATES, type JournalTemplate } from '@/utils/journal-templates';
 import { recordAppError } from '@/utils/app-error-log';
@@ -227,12 +228,12 @@ export default function ComposeScreen() {
     return () => { active = false; };
   }, [date, db, id, requestedDraftId, setLatitude, setLongitude, setLocationAddress, setLocationCoordinateChanged, setLocationName]);
 
-  async function addMedia(camera: boolean) {
+  async function addMedia(source: DraftMediaSource) {
     if (saving || leaving.current) return;
     await media.run(async () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       try {
-        const result = await pickDraftMedia(9 - images.length, preferences.imageSaveQuality, camera, message => setToast(message ?? ''));
+        const result = await pickDraftMedia(9 - images.length, preferences.imageSaveQuality, source, message => setToast(message ?? ''));
         if (!result) { setToast(''); return; }
         for (const image of result.images) await saveMediaMetadata(db, image.uri, image.metadata);
         setImages(current => [...current, ...result.images.map(({ uri, width, height, mediaType, thumbnailUri, pairedVideoUri, duration }) => ({
@@ -485,7 +486,7 @@ export default function ComposeScreen() {
     </KeyboardAvoidingView>
     {editingTime && <OccurrencePicker iso={occurredAt} onClose={() => setEditingTime(false)}
       onSelect={value => { setOccurredAt(value); setEditingTime(false); }} />}
-    <AppDialog visible={imageMenuVisible} title="添加图片或视频" message="拍照会打开系统相机，可在相机中切换照片或视频模式。" onClose={() => setImageMenuVisible(false)} actions={[{ label: '相册', onPress: () => { setImageMenuVisible(false); void addMedia(false); } }, { label: '拍照', onPress: () => { setImageMenuVisible(false); void addMedia(true); } }]} />
+    <DraftMediaDialog visible={imageMenuVisible} limit={9} onClose={() => setImageMenuVisible(false)} onSelect={addMedia} />
     <Modal visible={previewIndex !== null} transparent animationType="fade" onRequestClose={() => setPreviewIndex(null)}>
       <GestureHandlerRootView style={styles.previewOverlay}>
         {previewIndex !== null ? <PagerView initialPage={previewIndex} offscreenPageLimit={1} overdrag={false} style={styles.previewPager} onPageSelected={(event) => setPreviewIndex(event.nativeEvent.position)}>{images.map((image, index) => <View accessibilityLabel={`媒体 ${index + 1}，共 ${images.length} 个`} collapsable={false} key={image.uri} style={styles.previewPage}><MediaViewer media={{ ...image, mediaType: image.mediaType ?? 'image', pairedVideoUri: image.pairedVideoUri ?? null, duration: image.duration ?? null, thumbnailUri: image.thumbnailUri ?? null }} /></View>)}</PagerView> : null}

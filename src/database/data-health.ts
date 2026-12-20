@@ -1,6 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { countPendingLocations, getJournalStats, getLastExportAt } from './journal-repository.ts';
+import { journalMediaQuery } from './media-maintenance.ts';
 import type { JournalStats } from '@/domain/journal';
 
 export type DataHealthReport = {
@@ -38,19 +39,15 @@ export async function runDataHealthCheck(
     db.getFirstAsync<{ count: number }>(`SELECT
       (SELECT COUNT(*) FROM entries WHERE deleted_at IS NOT NULL AND julianday(deleted_at) < julianday('now', '-30 days'))
       + (SELECT COUNT(*) FROM time_capsules WHERE deleted_at IS NOT NULL AND julianday(deleted_at) < julianday('now', '-30 days')) AS count`),
-    db.getAllAsync<{ uri: string | null }>(`
-      SELECT uri FROM entry_images
-      UNION ALL SELECT paired_video_uri AS uri FROM entry_images WHERE paired_video_uri IS NOT NULL
-      UNION ALL SELECT uri FROM follow_up_images
-      UNION ALL SELECT paired_video_uri AS uri FROM follow_up_images WHERE paired_video_uri IS NOT NULL
-      UNION ALL SELECT uri FROM time_capsule_images
-      UNION ALL SELECT paired_video_uri AS uri FROM time_capsule_images WHERE paired_video_uri IS NOT NULL
-    `),
+    db.getAllAsync<{ uri: string; paired_video_uri: string | null }>(
+      `SELECT uri, paired_video_uri FROM (${journalMediaQuery})`,
+    ),
     getLastExportAt(db),
     getJournalStats(db),
     countPendingLocations(db),
   ]);
-  const mediaUris = [...new Set(mediaRows.map((row) => row.uri?.trim()).filter((uri): uri is string => Boolean(uri)))];
+  const mediaUris = [...new Set(mediaRows.flatMap(row => [row.uri?.trim(), row.paired_video_uri?.trim()])
+    .filter((uri): uri is string => Boolean(uri)))];
   let missingMediaFiles = 0;
   for (let i = 0; i < mediaUris.length; i += 32) {
     if (i) await new Promise(resolve => setTimeout(resolve, 0));

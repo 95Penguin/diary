@@ -1,4 +1,5 @@
 import * as ImagePicker from 'expo-image-picker';
+import { Platform } from 'react-native';
 
 import type { PendingMedia } from '@/domain/journal';
 import type { ImageSaveQuality } from '@/preferences/app-preferences';
@@ -9,12 +10,17 @@ import { createPersistentImageThumbnail } from '@/utils/image-thumbnail-cache';
 import { getPickerMediaType, preparePickedMedia } from '@/utils/picker-media';
 import { createPersistentVideoThumbnail } from '@/utils/video-thumbnail-cache';
 
-export async function pickDraftMedia(limit: number, quality: ImageSaveQuality, camera = false,
+export type DraftMediaSource = 'album' | 'camera' | 'video';
+
+export async function pickDraftMedia(limit: number, quality: ImageSaveQuality, source: DraftMediaSource = 'album',
   progress?: (message: string | null) => void) {
   if (limit <= 0) return null;
+  const camera = source !== 'album';
   if (camera && !(await ImagePicker.requestCameraPermissionsAsync()).granted) throw new Error('camera-denied');
+  // Android launches a photo intent for a mixed request. Video requires its own intent.
   const result = camera ? await ImagePicker.launchCameraAsync({
-    mediaTypes: ['images', 'videos'], videoMaxDuration: 60, ...journalPickerOptions(quality),
+    mediaTypes: source === 'video' ? ['videos'] : Platform.OS === 'android' ? ['images'] : ['images', 'videos'],
+    videoMaxDuration: 60, ...journalPickerOptions(quality),
   }) : await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ['images', 'videos'], allowsMultipleSelection: true, selectionLimit: limit, ...journalPickerOptions(quality),
   });

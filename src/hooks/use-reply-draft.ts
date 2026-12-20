@@ -4,15 +4,16 @@ import { useFocusEffect, useNavigation } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { useSQLiteContext } from 'expo-sqlite';
 
-import { readReplyDraft, saveReplyDraft, type ReplyDraft } from '@/database/follow-up-draft';
+import { loadReplyDraft, saveReplyDraft, type ReplyDraft } from '@/database/follow-up-draft';
 import { recordAppError } from '@/utils/app-error-log';
 
 const empty: ReplyDraft = { text: '', images: [] };
 
-export function useReplyDraft(id: string, busy: boolean) {
+export function useReplyDraft(id: string, busy: boolean, entryMissing = false) {
   const db = useSQLiteContext();
   const navigation = useNavigation();
   const [draft, setDraft] = useState(empty);
+  const [recovered, setRecovered] = useState(false);
   const [state, setState] = useState<'loading' | 'ready' | 'writing' | 'readError' | 'writeError' | 'conflict'>('loading');
   const saved = useRef<ReplyDraft | null>(null);
   const latest = useRef(empty);
@@ -51,10 +52,11 @@ export function useReplyDraft(id: string, busy: boolean) {
     void queue.current.then(async () => {
       if (!active || dirty.current) return;
       try {
-        const data = await readReplyDraft(db, id);
+        const { draft: data, recovered } = await loadReplyDraft(db, id);
         if (!active || latest.current !== original) return;
         saved.current = data;
         latest.current = data ?? empty;
+        setRecovered(recovered);
         setDraft(latest.current);
         setState('ready');
       } catch { if (active && latest.current === original) setState('readError'); }
@@ -67,7 +69,8 @@ export function useReplyDraft(id: string, busy: boolean) {
     return () => sub.remove();
   }, [flush]);
 
-  usePreventRemove(busy || state === 'writing' || state === 'writeError' || state === 'conflict', ({ data }) => {
+  const unsaved = state === 'writing' || state === 'writeError' || state === 'conflict';
+  usePreventRemove(busy || (!entryMissing && unsaved), ({ data }) => {
     if (busy || leaving.current) return;
     leaving.current = true;
     const current = latest.current;
@@ -87,11 +90,31 @@ export function useReplyDraft(id: string, busy: boolean) {
     else timer.current = setTimeout(flush, 400);
   }
 
-  function sent() {
+  function sent(snapshot: ReplyDraft) {
+    // A late input event may already be editing the next draft. Only clear
+    // the saved version consumed by this send, never a refocused editor's.
+    if (saved.current !== snapshot) {
+      if (latest.current === saved.current && JSON.stringify(latest.current) === JSON.stringify(snapshot)) {
+        // Refocusing may have read this draft just before COMMIT.
+        reload();
+      }
+      return false;
+    }
     saved.current = null;
+    setRecovered(false);
+    if (latest.current !== snapshot) {
+      // A debounce or background flush racing the send may have compared
+      // against the consumed snapshot. Retry only the pending local edit.
+      const edit = latest.current;
+      void queue.current.then(() => {
+        if (latest.current === edit && dirty.current && !saved.current) void flush();
+      });
+      return false;
+    }
     latest.current = empty;
     setDraft(empty);
     setState('ready');
+    return true;
   }
 
   function reload() {
@@ -101,5 +124,5 @@ export function useReplyDraft(id: string, busy: boolean) {
     setAttempt(n => n + 1);
   }
 
-  return { draft, change, state, flush, sent, reload, latest };
+  return { draft, change, state, flush, sent, reload, latest, recovered };
 }

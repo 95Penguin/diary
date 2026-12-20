@@ -1,6 +1,7 @@
 import { snapshotKind } from './snapshot-retention';
 import { Directory, File, Paths } from 'expo-file-system';
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { journalMediaQuery } from '@/database/media-maintenance';
 
 type Row = { uri: string; media_type: string; thumbnail_uri: string | null; paired_video_uri: string | null };
 function fileBytes(uri: string | null) {
@@ -8,11 +9,7 @@ function fileBytes(uri: string | null) {
   try { const file = new File(uri); return file.exists ? file.size ?? 0 : 0; } catch { return 0; }
 }
 export async function getMediaStorageReport(db: SQLiteDatabase) {
-  const rows = await db.getAllAsync<Row>(`
-    SELECT uri, media_type, thumbnail_uri, paired_video_uri FROM entry_images
-    UNION ALL SELECT uri, media_type, thumbnail_uri, paired_video_uri FROM follow_up_images
-    UNION ALL SELECT uri, media_type, thumbnail_uri, paired_video_uri FROM time_capsule_images
-  `);
+  const rows = await db.getAllAsync<Row>(journalMediaQuery);
   const counted = new Set<string>();
   function sizeOnce(uri: string | null) {
     if (!uri || counted.has(uri)) return 0;

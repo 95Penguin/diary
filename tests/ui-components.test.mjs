@@ -36,6 +36,28 @@ function loadComponent(name, { router, width = 390, fontScale = 1, dependencies 
   return exports;
 }
 
+test('Android offers video capture explicitly and keeps mixed album selection', async () => {
+  const calls = [];
+  const { pickDraftMedia } = loadComponent('../../utils/draft-media.ts', { dependencies: {
+    'react-native': { Platform: { OS: 'android' } },
+    'expo-image-picker': {
+      requestCameraPermissionsAsync: async () => ({ granted: true }),
+      launchImageLibraryAsync: async options => { calls.push(['album', ...options.mediaTypes, options.selectionLimit]); return { canceled: true }; },
+      launchCameraAsync: async options => { calls.push(['camera', ...options.mediaTypes]); return { canceled: true }; },
+    },
+    '@/utils/image-quality': { journalPickerOptions: () => ({}) },
+  } });
+  const { DraftMediaDialog } = loadComponent('../draft-media-dialog', { dependencies: {
+    'react-native': { Platform: { OS: 'android' } },
+    '@/components/app-dialog': { AppDialog: 'Dialog' },
+  } });
+  const { actions } = DraftMediaDialog({
+    visible: true, limit: 5, onClose() {}, onSelect: source => pickDraftMedia(3, 'high', source),
+  }).props;
+  for (const label of ['相册', '拍照', '录像']) await actions.find(item => item.label === label).onPress();
+  assert.deepEqual(calls, [['album', 'images', 'videos', 3], ['camera', 'images'], ['camera', 'videos']]);
+});
+
 test('header returns through the router, falls back to home, and honors custom cancel', () => {
   const calls = [];
   let hasHistory = true;

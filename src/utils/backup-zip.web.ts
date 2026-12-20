@@ -112,7 +112,7 @@ export async function materializeZipBackup(bytes: Uint8Array, onProgress?: ZipBa
     completed += 1; onProgress?.(completed, total);
     appPreferences = { ...appPreferences, avatarLocalUri };
   }
-  return { backup: { ...backup, drafts, images, followUpImages, timeCapsuleImages, appPreferences }, createdUris: [] as string[] };
+  return { backup: { ...backup, drafts, images, followUpImages: backup.followUpImages && followUpImages, timeCapsuleImages, appPreferences }, createdUris: [] as string[] };
 }
 
 export async function inspectZipBackupFile(uri: string) {
