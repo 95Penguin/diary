@@ -9,15 +9,18 @@ import { migrateDatabase } from '../src/database/migrate.ts';
 import * as journal from '../src/database/journal-repository.ts';
 import * as drafts from '../src/database/follow-up-draft.ts';
 import * as dates from '../src/utils/date.ts';
+import * as events from '../src/utils/journal-data-events.ts';
 import * as text from '../src/utils/text.ts';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-// Keep hook state between renders and explicitly advance the debounce timer.
+// Advance one timer at a time so list reloads and transient notices can coexist.
 function mount(target, db) {
   const slots = [], effects = [], popped = [];
   let focused = true;
-  let index, beforeRemove, timer, background;
+  let index, beforeRemove, background;
+  const timers = new Set();
+  let now = Date.now();
   function slot(initial) {
     const i = index++;
     return slots[i] ??= { current: initial };
@@ -68,8 +71,9 @@ function mount(target, db) {
     const api = {};
     vm.runInNewContext(code, {
       exports: api, require: id => modules[id] ?? {}, Error,
-      setTimeout(fn) { timer = fn; return fn; },
-      clearTimeout(fn) { if (timer === fn) timer = null; },
+      Date: class extends Date { static now() { return now; } },
+      setTimeout(fn, ms = 0) { const timer = { fn, at: now + ms }; timers.add(timer); return timer; },
+      clearTimeout(timer) { timers.delete(timer); },
     });
     return api;
   }
@@ -82,12 +86,17 @@ function mount(target, db) {
   }
   return {
     render,
+    unmount() { slots.forEach(slot => slot.cleanup?.()); },
     focus(value) { focused = value; render(); },
     prevented: () => Boolean(beforeRemove),
     popped,
     back() { beforeRemove({ data: { action: 'back' } }); },
     background() { background('background'); },
-    async tick() { const fn = timer; timer = null; fn?.(); await settle(); },
+    async tick() {
+      const next = [...timers].sort((a, b) => a.at - b.at)[0];
+      if (next) { timers.delete(next); now = next.at; next.fn(); }
+      await settle();
+    },
   };
 }
 
@@ -159,6 +168,23 @@ function visibleProps(node) {
   return [node.props, ...visibleProps(node.props.right), ...visibleProps(node.props.children)];
 }
 
+function mockJournalScreen(modules, repo, dialogs) {
+  Object.assign(modules['react-native'], {
+    Platform: { OS: 'android' }, StyleSheet: { create: value => value },
+  });
+  Object.assign(modules, {
+    'react/jsx-runtime': jsx,
+    '@/database/journal-repository': repo,
+    '@/components/bookmark-icon': { BookmarkIcon: 'BookmarkIcon' },
+    '@/components/app-dialog-host': { showAppDialog: async dialog => { dialogs.push(dialog.title); } },
+    '@/preferences/app-preferences': { useAppPreferences: () => ({
+      preferences: {}, fontScale: 1, readingTheme: {}, readingBodyStyle: { lineHeightMultiplier: 1 },
+    }) },
+    '@/theme/tokens': { colors: {}, fonts: {}, radii: {}, spacing: {} },
+    '@/utils/date': dates, '@/utils/text': text,
+  });
+}
+
 async function mountEntry(t) {
   const db = createTestDatabase();
   t.after(() => db.close());
@@ -167,22 +193,13 @@ async function mountEntry(t) {
   const dialogs = [], dismiss = t.mock.fn();
   const repo = { ...journal, createFollowUpWithImages: t.mock.fn(journal.createFollowUpWithImages) };
   const ui = mount((load, modules) => {
-    Object.assign(modules['react-native'], {
-      Platform: { OS: 'android' }, StyleSheet: { create: value => value }, Keyboard: { dismiss },
-    });
+    mockJournalScreen(modules, repo, dialogs);
+    modules['react-native'].Keyboard = { dismiss };
     modules['expo-router'].useLocalSearchParams = () => ({ id });
     Object.assign(modules, {
-      'react/jsx-runtime': jsx,
-      '@/database/journal-repository': repo,
       '@/hooks/use-reply-draft': load('hooks/use-reply-draft.ts'),
       '@/hooks/use-media-task': load('hooks/use-media-task.ts'),
       '@/utils/image-storage': { deleteJournalImage() {} },
-      '@/components/app-dialog-host': { showAppDialog: async dialog => { dialogs.push(dialog.title); } },
-      '@/preferences/app-preferences': { useAppPreferences: () => ({
-        preferences: {}, fontScale: 1, readingTheme: {}, readingBodyStyle: { lineHeightMultiplier: 1 },
-      }) },
-      '@/theme/tokens': { colors: {}, fonts: {}, radii: {}, spacing: {} },
-      '@/utils/date': dates, '@/utils/text': text,
     });
     // The route wraps the detail component in a key for each entry.
     return load('app/entry/[id].tsx').default().type;
@@ -203,6 +220,159 @@ async function mountEntry(t) {
   assert.equal(send.disabled, false);
   return { db, id, repo, dialogs, dismiss, render, press: send.onPress, focus: ui.focus, tick: ui.tick, prevented: ui.prevented };
 }
+
+test('bookmark ignores a second tap during a write and confirms only committed changes', async t => {
+  const ui = await mountEntry(t);
+  await ui.tick();
+  const gate = Promise.withResolvers();
+  ui.repo.setEntryFavorite = t.mock.fn(async (...args) => {
+    await gate.promise;
+    return journal.setEntryFavorite(...args);
+  });
+  const button = label => ui.render().props.find(p => p.accessibilityLabel === label);
+  const notice = value => ui.render().props.some(p => p.children === value);
+  const mark = button('收藏');
+  assert.equal(mark.children.props.filled, false);
+  mark.onPress();
+  mark.onPress();
+  assert.equal(button('收藏').children.props.filled, false);
+  assert.equal(notice('已收藏'), false);
+  gate.resolve();
+  await settle();
+  assert.equal(ui.repo.setEntryFavorite.mock.callCount(), 1);
+  assert.ok((await journal.getEntry(ui.db, ui.id)).favoritedAt);
+  assert.equal(button('取消收藏').children.props.filled, true);
+  assert.ok(notice('已收藏'));
+  button('取消收藏').onPress();
+  await settle();
+  assert.equal(ui.repo.setEntryFavorite.mock.callCount(), 1);
+  await ui.tick();
+  assert.equal(notice('已收藏'), false);
+  button('取消收藏').onPress();
+  await settle();
+  assert.ok(notice('已取消收藏'));
+  assert.equal(button('收藏').children.props.filled, false);
+  assert.equal((await journal.getEntry(ui.db, ui.id)).favoritedAt, null);
+});
+
+test('failed bookmark write leaves the entry unmarked without a success message', async t => {
+  const ui = await mountEntry(t);
+  ui.repo.setEntryFavorite = async () => { throw Error('write failed'); };
+  const button = () => ui.render().props.find(p => p.accessibilityLabel === '收藏');
+  button().onPress();
+  await settle();
+  assert.equal(button().children.props.filled, false);
+  assert.equal(ui.render().props.some(p => p.children === '已收藏'), false);
+  assert.deepEqual(ui.dialogs, ['操作失败']);
+});
+
+test('a pending reply refresh keeps a newer bookmark and the new reply', async t => {
+  const ui = await mountEntry(t);
+  const refresh = Promise.withResolvers();
+  ui.repo.getEntry = () => refresh.promise;
+  ui.press();
+  await settle();
+  const beforeBookmark = await journal.getEntry(ui.db, ui.id);
+  ui.render().props.find(p => p.accessibilityLabel === '收藏').onPress();
+  await settle();
+  refresh.resolve(beforeBookmark);
+  await settle();
+  assert.ok(ui.render().props.find(p => p.accessibilityLabel === '取消收藏').children.props.filled);
+  assert.deepEqual(ui.render().texts, ['日记', '123']);
+});
+
+async function mountFavorites(t) {
+  const db = createTestDatabase();
+  t.after(() => db.close());
+  await migrateDatabase(db);
+  const dialogs = [], opened = [];
+  const write = t.mock.fn(journal.setEntryFavorite);
+  const ui = mount((load, modules) => {
+    mockJournalScreen(modules, { ...journal, setEntryFavorite: write }, dialogs);
+    modules.react.memo = fn => fn;
+    modules['expo-router'].router = { push: route => opened.push(route.params.id) };
+    modules['@/utils/journal-data-events'] = events;
+    modules['@/hooks/use-journal-data-revision'] = load('hooks/use-journal-data-revision.ts');
+    modules['@/hooks/use-paged-list'] = load('hooks/use-paged-list.ts');
+    modules['@/components/entry-card'] = load('components/entry-card.tsx');
+    return load('app/favorites.tsx').default;
+  }, db);
+  t.after(ui.unmount);
+  const render = () => visibleProps(ui.render());
+  const list = () => render().find(p => p.renderItem);
+  const row = () => {
+    const { data, renderItem } = list();
+    return renderItem({ item: data[0] });
+  };
+  const card = () => {
+    const { type, props } = row();
+    return visibleProps(type(props));
+  };
+  const removeButton = () => card().find(p => p.accessibilityLabel === '取消收藏');
+  async function refresh() {
+    await settle();
+    render();
+    await ui.tick();
+  }
+  return { db, dialogs, opened, write, render, list, row, card, removeButton, refresh, tick: ui.tick };
+}
+
+test('favorites bookmark removes only its row, refreshes both sort modes and can undo the last removal', async t => {
+  const ui = await mountFavorites(t);
+  const early = '2026-01-01T00:00:00.000Z', late = '2026-02-01T00:00:00.000Z';
+  const first = await journal.createEntry(ui.db, { content: '日记一', occurredAt: early });
+  const second = await journal.createEntry(ui.db, { content: '日记二', occurredAt: late });
+  await ui.db.runAsync('UPDATE entries SET favorited_at = CASE WHEN id = ? THEN ? ELSE ? END', first, late, early);
+  await ui.refresh();
+  const row = ui.row();
+  const regularCard = row.type({ entry: row.props.entry, onPress: row.props.onPress });
+  assert.equal(visibleProps(regularCard).filter(p => p.onPress).length, 1);
+  const open = ui.card().find(p => p.onPress && !p.accessibilityLabel);
+  assert.ok(!visibleProps(open.children).some(p => p.accessibilityLabel === '取消收藏'));
+  open.onPress();
+  assert.deepEqual(ui.opened, [first]);
+  const remove = ui.removeButton();
+  remove.onPress();
+  remove.onPress();
+  await ui.refresh();
+  assert.equal(ui.write.mock.callCount(), 1);
+  assert.deepEqual(ui.opened, [first]);
+  assert.deepEqual(ui.list().data.map(entry => entry.id), [second]);
+  assert.equal((await journal.getEntry(ui.db, first)).content, '日记一');
+  // An immediate second tap can hit the row that just moved into first place.
+  ui.removeButton().onPress();
+  await settle();
+  assert.equal(ui.write.mock.callCount(), 1);
+  await ui.tick();
+  assert.ok(!ui.render().some(p => p.accessibilityLabel === '撤销'));
+  ui.render().find(p => p.accessibilityHint === '切换排序').onPress();
+  await ui.refresh();
+  ui.removeButton().onPress();
+  await ui.refresh();
+  assert.ok(ui.render().some(p => p.title === '还没有收藏'));
+  assert.equal((await journal.getEntry(ui.db, second)).favoritedAt, null);
+  ui.render().find(p => p.accessibilityLabel === '撤销').onPress();
+  await ui.refresh();
+  assert.equal(ui.list().data[0].favoritedAt, early);
+  assert.deepEqual(ui.dialogs, []);
+});
+
+test('a failed removal keeps its favorite card and lets the user retry', async t => {
+  const ui = await mountFavorites(t);
+  const id = await journal.createEntry(ui.db, { content: '保留', occurredAt: new Date().toISOString() });
+  await journal.setEntryFavorite(ui.db, id, true);
+  await ui.db.execAsync("CREATE TRIGGER offline BEFORE UPDATE OF favorited_at ON entries BEGIN SELECT RAISE(ABORT, 'offline'); END");
+  await ui.refresh();
+  ui.removeButton().onPress();
+  await settle();
+  assert.equal(ui.dialogs.length, 1);
+  assert.equal(ui.list().data[0].id, id);
+  assert.ok((await journal.getEntry(ui.db, id)).favoritedAt);
+  await ui.db.execAsync('DROP TRIGGER offline');
+  ui.removeButton().onPress();
+  await ui.refresh();
+  assert.ok(ui.render().some(p => p.title === '还没有收藏'));
+});
 
 test('a delayed send callback cannot clear a newly loaded draft or its saved version', async t => {
   const ui = await mountEntry(t);

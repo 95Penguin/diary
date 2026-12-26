@@ -698,9 +698,12 @@ export async function restoreEntryVersion(db: SQLiteDatabase, versionId: string)
   return true;
 }
 
-export async function setEntryFavorite(db: SQLiteDatabase, id: string, favorite: boolean) {
-  await db.runAsync('UPDATE entries SET favorited_at = ? WHERE id = ? AND deleted_at IS NULL', favorite ? new Date().toISOString() : null, id);
+export async function setEntryFavorite(db: SQLiteDatabase, id: string, favorite: boolean, originalTime?: string) {
+  const favoritedAt = favorite ? originalTime ?? new Date().toISOString() : null;
+  const result = await db.runAsync('UPDATE entries SET favorited_at = ? WHERE id = ? AND deleted_at IS NULL', favoritedAt, id);
+  if (!result.changes) throw new Error('entry-not-found');
   publishJournalDataChange('entries');
+  return favoritedAt;
 }
 
 export async function transformHistoricalCoordinates(db: SQLiteDatabase, action: 'approximate' | 'remove') {

@@ -4,7 +4,6 @@ import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Modal } from '@/components/ui/modal';
-import { SymbolView } from 'expo-symbols';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -15,6 +14,7 @@ import { useReplyDraft } from '@/hooks/use-reply-draft';
 import { useMediaTask } from '@/hooks/use-media-task';
 import { countEntryLinks, createFollowUpWithImages, deleteEntry, deleteFollowUp, getEntry, getFollowUpOrder, saveFollowUpOrder, setEntryFavorite, updateFollowUpWithImages } from '@/database/journal-repository';
 import { EntryActionModal } from '@/components/entry-action-modal';
+import { BookmarkIcon } from '@/components/bookmark-icon';
 import type { Entry, FollowUp } from '@/domain/journal';
 import { colors, fonts, radii, spacing } from '@/theme/tokens';
 import { dayRoute, reviewDate, reviewRoute } from '@/utils/review-navigation';
@@ -48,6 +48,8 @@ function EntryDetail() {
   const focused = useRef(false);
   const loadRequest = useRef(0);
   const updatingFavorite = useRef(false);
+  const favoriteVersion = useRef(0);
+  const nextFavoritePress = useRef(0);
   const media = useMediaTask();
   const [sending, setSending] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -68,7 +70,7 @@ function EntryDetail() {
   const [linkCount, setLinkCount] = useState(0);
   const [entryMenuVisible, setEntryMenuVisible] = useState(false);
   const [followUpOrder, setFollowUpOrder] = useState<'asc' | 'desc'>('asc');
-  const [savedVisible, setSavedVisible] = useState(saved === '1' && !lit);
+  const [notice, setNotice] = useState(saved === '1' && !lit ? '✓ 已保存' : '');
   const [activeMatch, setActiveMatch] = useState(match ?? '');
   const detailScrollRef = useRef<ScrollView>(null);
   const followUpSectionYRef = useRef(0);
@@ -78,11 +80,13 @@ function EntryDetail() {
   const didScrollToMatch = useRef(false);
 
   useEffect(() => {
-    if (!savedVisible) return;
-    router.setParams({ saved: '' });
-    const timer = setTimeout(() => setSavedVisible(false), 1500);
+    if (saved === '1' && !lit) router.setParams({ saved: '' });
+  }, [saved, lit]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 1500);
     return () => clearTimeout(timer);
-  }, [savedVisible]);
+  }, [notice]);
   const [compressionStatus, setCompressionStatus] = useState<string | null>(null);
   const [litLocation, setLitLocation] = useState(lit ?? '');
 
@@ -113,6 +117,7 @@ function EntryDetail() {
   const load = useCallback(async () => {
     if (!focused.current) return;
     const request = ++loadRequest.current;
+    const version = favoriteVersion.current;
     if (!id) { setLoading(false); return; }
     try {
       const [nextEntry, order, links] = await Promise.all([
@@ -121,7 +126,9 @@ function EntryDetail() {
       if (request !== loadRequest.current) return;
       setLoadError(false);
       setLinkCount(links);
-      setEntry(nextEntry);
+      // A reply refresh may have read the entry before a bookmark change committed.
+      if (version === favoriteVersion.current) setEntry(nextEntry);
+      else setEntry(current => current && nextEntry ? { ...nextEntry, favoritedAt: current.favoritedAt } : nextEntry);
       setFollowUpOrder(order);
     } catch (error) {
       if (request === loadRequest.current) throw error;
@@ -139,6 +146,7 @@ function EntryDetail() {
     return () => {
       focused.current = false;
       loadRequest.current++;
+      setNotice('');
     };
   }, [reload]));
 
@@ -152,15 +160,17 @@ function EntryDetail() {
   }
 
   async function toggleFavorite() {
-    if (!entry || updatingFavorite.current) return;
+    if (!focused.current || !entry || updatingFavorite.current || Date.now() < nextFavoritePress.current) return;
     updatingFavorite.current = true;
-    const next = !entry.favoritedAt;
-    setEntry({ ...entry, favoritedAt: next ? new Date().toISOString() : null });
     try {
-      await setEntryFavorite(db, entry.id, next);
+      const favoritedAt = await setEntryFavorite(db, entry.id, !entry.favoritedAt);
+      if (!focused.current) return;
+      favoriteVersion.current++;
+      nextFavoritePress.current = Date.now() + 350;
+      setEntry(current => current?.id === entry.id ? { ...current, favoritedAt } : current);
+      setNotice(favoritedAt ? '已收藏' : '已取消收藏');
     } catch {
-      setEntry((current) => current?.id === entry.id ? { ...current, favoritedAt: entry.favoritedAt } : current);
-      await showAppDialog({ title: '操作失败', message: '收藏状态没有保存，请稍后重试。' });
+      if (focused.current) await showAppDialog({ title: '操作失败', message: '收藏状态没有保存，请稍后重试。' });
     } finally {
       updatingFavorite.current = false;
     }
@@ -373,11 +383,15 @@ function EntryDetail() {
       <PageHeader title="这一刻" expandedRight right={
         <View style={styles.headerActions}>
           {followUpJumpVisible && entry.followUps.length > 0 ? <Pressable accessibilityRole="button" accessibilityLabel={`跳到后续，共 ${entry.followUps.length} 条`} onPress={jumpToFollowUps} hitSlop={{ top: 8, bottom: 8, right: 2, left: 6 }} style={[styles.followUpJump, { backgroundColor: readingTheme.surface }]}><Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[styles.followUpJumpText, { color: readingTheme.accent }]}>↓ 后续 {entry.followUps.length}</Text></Pressable> : null}
-          <Pressable accessibilityRole="button" accessibilityLabel={entry.favoritedAt ? '取消收藏' : '收藏'} onPress={() => void toggleFavorite()} hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }} style={styles.favoriteButton}><SymbolView name={{ ios: entry.favoritedAt ? 'bookmark.fill' : 'bookmark', android: entry.favoritedAt ? 'bookmark' : 'bookmark_border', web: entry.favoritedAt ? 'bookmark' : 'bookmark_border' }} size={19} tintColor={entry.favoritedAt ? readingTheme.accent : readingTheme.secondary} /></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel={entry.favoritedAt ? '取消收藏' : '收藏'}
+            accessibilityState={{ selected: !!entry.favoritedAt }} onPress={() => void toggleFavorite()}
+            style={({ pressed }) => [styles.favoriteButton, pressed && { opacity: 0.55 }]}>
+            <BookmarkIcon filled={!!entry.favoritedAt} />
+          </Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="记录操作" onPress={openEntryMenu} hitSlop={{ top: 10, bottom: 10, left: 2, right: 10 }}><Text style={[styles.menu, { color: readingTheme.secondary }]}>•••</Text></Pressable>
         </View>
       } />
-      {savedVisible ? <View accessibilityLiveRegion="polite" pointerEvents="none" style={styles.savedToast}><Text style={styles.savedToastText}>✓ 已保存</Text></View> : null}
+      {notice ? <View accessibilityLiveRegion="polite" pointerEvents="none" style={styles.savedToast}><Text style={styles.savedToastText}>{notice}</Text></View> : null}
       <ScrollView ref={detailScrollRef} onLayout={(event) => { detailViewportHeightRef.current = event.nativeEvent.layout.height; updateFollowUpJumpVisibility(); }} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <Pressable accessibilityRole="button" accessibilityHint="查看当天的记录" onPress={openDay}
           hitSlop={{ top: 10, bottom: 4 }} style={({ pressed }) => ({ alignSelf: 'flex-start', opacity: pressed ? 0.6 : 1 })}>
@@ -477,7 +491,7 @@ function MatchText({ text, query }: { text: string; query: string }) {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background }, flex: { flex: 1 },
-  savedToast: { position: 'absolute', top: 62, zIndex: 20, alignSelf: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.text }, savedToastText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' }, headerActions: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: spacing.xs }, followUpJump: { flexShrink: 1, minHeight: 28, justifyContent: 'center', paddingHorizontal: spacing.xs, borderRadius: radii.pill }, followUpJumpText: { color: colors.primary, fontSize: 11, fontWeight: '600' }, favoriteButton: { width: 28, height: 36, alignItems: 'center', justifyContent: 'center' }, menu: { color: colors.textSecondary, letterSpacing: 2 },
+  savedToast: { position: 'absolute', top: 62, zIndex: 20, alignSelf: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.text }, savedToastText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' }, headerActions: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: spacing.xs }, followUpJump: { flexShrink: 1, minHeight: 28, justifyContent: 'center', paddingHorizontal: spacing.xs, borderRadius: radii.pill }, followUpJumpText: { color: colors.primary, fontSize: 11, fontWeight: '600' }, favoriteButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }, menu: { color: colors.textSecondary, letterSpacing: 2 },
   scroll: { paddingHorizontal: spacing.xl, paddingTop: spacing.lg, paddingBottom: spacing.xl },
   date: { color: colors.primary, fontSize: 11, fontWeight: '700' },
   content: { marginTop: spacing.sm, color: colors.text, fontFamily: fonts.serif, fontSize: 17, lineHeight: 27, includeFontPadding: false }, matchHighlight: { color: colors.text, backgroundColor: colors.highlight, fontWeight: '700' }, metaSummary: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs, marginTop: spacing.md }, metaItem: { overflow: 'hidden', paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radii.pill, color: colors.textSecondary, fontSize: 11 }, locationItem: { maxWidth: '100%' },

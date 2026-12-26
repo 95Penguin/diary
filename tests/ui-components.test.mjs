@@ -36,6 +36,21 @@ function loadComponent(name, { router, width = 390, fontScale = 1, dependencies 
   return exports;
 }
 
+test('bookmark states use distinct silhouettes even without the theme colors', () => {
+  const asset = name => readFileSync(new URL('../assets/images/' + name + '.svg', import.meta.url), 'utf8');
+  const { BookmarkIcon } = loadComponent('../bookmark-icon', { dependencies: {
+    'expo-image': { Image: 'Image' },
+    '../../assets/images/bookmark-outline.svg': asset('bookmark-outline'),
+    '../../assets/images/bookmark-filled.svg': asset('bookmark-filled'),
+  } });
+  const outline = BookmarkIcon({ filled: false }).props;
+  const filled = BookmarkIcon({ filled: true }).props;
+  assert.equal(outline.tintColor, theme.secondary);
+  assert.equal(filled.tintColor, theme.accent);
+  const path = source => source.match(/\bd="([^"]+)"/)[1];
+  assert.notEqual(path(outline.source), path(filled.source));
+});
+
 test('Android offers video capture explicitly and keeps mixed album selection', async () => {
   const calls = [];
   const { pickDraftMedia } = loadComponent('../../utils/draft-media.ts', { dependencies: {
