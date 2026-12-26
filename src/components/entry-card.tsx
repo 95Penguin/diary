@@ -35,7 +35,7 @@ export const EntryCard = memo(function EntryCard({
             : <Text style={[styles.time, { color: readingTheme.accent }]}>{formatTime(entry.occurredAt)}</Text>}
           <View style={[styles.badges, showDate && styles.compactBadges]}>
             {entry.mood || entry.weather ? <Text numberOfLines={showDate ? 1 : undefined} style={[styles.mood, showDate && { flexShrink: 1 }, { color: readingTheme.secondary }]}>{[entry.mood, entry.weather].filter(Boolean).join(' · ')}</Text> : null}
-            {entry.favoritedAt && !showRemove ? <BookmarkIcon filled size={14} /> : null}
+            {entry.favoritedAt && !showRemove ? <BookmarkIcon variant="list" /> : null}
           </View>
         </View>
         <View style={styles.summary}>
@@ -58,7 +58,7 @@ export const EntryCard = memo(function EntryCard({
     {showRemove && <Pressable accessibilityRole="button" accessibilityLabel="取消收藏"
       onPress={() => onRemoveFavorite(entry)}
       style={({ pressed }) => [styles.removeFavorite, pressed && styles.pressed]}>
-      <BookmarkIcon filled />
+      <BookmarkIcon variant="list" />
     </Pressable>}
     {footer && <View style={[styles.footer, { borderBottomColor: readingTheme.border }]}>{footer}</View>}
   </View>;

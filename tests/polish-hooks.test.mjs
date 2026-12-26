@@ -232,16 +232,17 @@ test('bookmark ignores a second tap during a write and confirms only committed c
   const button = label => ui.render().props.find(p => p.accessibilityLabel === label);
   const notice = value => ui.render().props.some(p => p.children === value);
   const mark = button('收藏');
-  assert.equal(mark.children.props.filled, false);
+  assert.equal(mark.children.props.variant, 'detail');
+  assert.equal(mark.children.props.active, false);
   mark.onPress();
   mark.onPress();
-  assert.equal(button('收藏').children.props.filled, false);
+  assert.equal(button('收藏').children.props.active, false);
   assert.equal(notice('已收藏'), false);
   gate.resolve();
   await settle();
   assert.equal(ui.repo.setEntryFavorite.mock.callCount(), 1);
   assert.ok((await journal.getEntry(ui.db, ui.id)).favoritedAt);
-  assert.equal(button('取消收藏').children.props.filled, true);
+  assert.equal(button('取消收藏').children.props.active, true);
   assert.ok(notice('已收藏'));
   button('取消收藏').onPress();
   await settle();
@@ -251,7 +252,7 @@ test('bookmark ignores a second tap during a write and confirms only committed c
   button('取消收藏').onPress();
   await settle();
   assert.ok(notice('已取消收藏'));
-  assert.equal(button('收藏').children.props.filled, false);
+  assert.equal(button('收藏').children.props.active, false);
   assert.equal((await journal.getEntry(ui.db, ui.id)).favoritedAt, null);
 });
 
@@ -261,7 +262,7 @@ test('failed bookmark write leaves the entry unmarked without a success message'
   const button = () => ui.render().props.find(p => p.accessibilityLabel === '收藏');
   button().onPress();
   await settle();
-  assert.equal(button().children.props.filled, false);
+  assert.equal(button().children.props.active, false);
   assert.equal(ui.render().props.some(p => p.children === '已收藏'), false);
   assert.deepEqual(ui.dialogs, ['操作失败']);
 });
@@ -277,7 +278,7 @@ test('a pending reply refresh keeps a newer bookmark and the new reply', async t
   await settle();
   refresh.resolve(beforeBookmark);
   await settle();
-  assert.ok(ui.render().props.find(p => p.accessibilityLabel === '取消收藏').children.props.filled);
+  assert.ok(ui.render().props.find(p => p.accessibilityLabel === '取消收藏').children.props.active);
   assert.deepEqual(ui.render().texts, ['日记', '123']);
 });
 
@@ -327,11 +328,13 @@ test('favorites bookmark removes only its row, refreshes both sort modes and can
   const row = ui.row();
   const regularCard = row.type({ entry: row.props.entry, onPress: row.props.onPress });
   assert.equal(visibleProps(regularCard).filter(p => p.onPress).length, 1);
+  assert.ok(visibleProps(regularCard).some(p => p.variant === 'list'));
   const open = ui.card().find(p => p.onPress && !p.accessibilityLabel);
   assert.ok(!visibleProps(open.children).some(p => p.accessibilityLabel === '取消收藏'));
   open.onPress();
   assert.deepEqual(ui.opened, [first]);
   const remove = ui.removeButton();
+  assert.equal(remove.children.props.variant, 'list');
   remove.onPress();
   remove.onPress();
   await ui.refresh();

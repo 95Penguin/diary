@@ -386,7 +386,7 @@ function EntryDetail() {
           <Pressable accessibilityRole="button" accessibilityLabel={entry.favoritedAt ? '取消收藏' : '收藏'}
             accessibilityState={{ selected: !!entry.favoritedAt }} onPress={() => void toggleFavorite()}
             style={({ pressed }) => [styles.favoriteButton, pressed && { opacity: 0.55 }]}>
-            <BookmarkIcon filled={!!entry.favoritedAt} />
+            <BookmarkIcon variant="detail" active={!!entry.favoritedAt} />
           </Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="记录操作" onPress={openEntryMenu} hitSlop={{ top: 10, bottom: 10, left: 2, right: 10 }}><Text style={[styles.menu, { color: readingTheme.secondary }]}>•••</Text></Pressable>
         </View>

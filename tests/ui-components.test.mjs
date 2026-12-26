@@ -36,19 +36,37 @@ function loadComponent(name, { router, width = 390, fontScale = 1, dependencies 
   return exports;
 }
 
-test('bookmark states use distinct silhouettes even without the theme colors', () => {
-  const asset = name => readFileSync(new URL('../assets/images/' + name + '.svg', import.meta.url), 'utf8');
-  const { BookmarkIcon } = loadComponent('../bookmark-icon', { dependencies: {
-    'expo-image': { Image: 'Image' },
-    '../../assets/images/bookmark-outline.svg': asset('bookmark-outline'),
-    '../../assets/images/bookmark-filled.svg': asset('bookmark-filled'),
-  } });
-  const outline = BookmarkIcon({ filled: false }).props;
-  const filled = BookmarkIcon({ filled: true }).props;
-  assert.equal(outline.tintColor, theme.secondary);
-  assert.equal(filled.tintColor, theme.accent);
-  const path = source => source.match(/\bd="([^"]+)"/)[1];
-  assert.notEqual(path(outline.source), path(filled.source));
+test('only saved detail bookmarks use a two-tone fill, with the same outline in both themes', () => {
+  const asset = name => readFileSync(new URL('../assets/images/bookmark-' + name + '.svg', import.meta.url), 'utf8');
+  const outline = asset('outline');
+  const light = asset('filled');
+  const dark = asset('filled-night');
+  assert.match(outline, /fill="none"/);
+  for (const [readingTheme, gray, green, stroke, fill] of [
+    ['blue', '#788892', '#597E70', '#426C5A', '#CADFDB'],
+    ['night', '#96A1A8', '#86B7A1', '#98CFB6', '#33493F'],
+  ]) {
+    const { BookmarkIcon } = loadComponent('../bookmark-icon', { dependencies: {
+      'expo-image': { Image: 'Image' },
+      '../../assets/images/bookmark-outline.svg': outline,
+      '../../assets/images/bookmark-filled.svg': light,
+      '../../assets/images/bookmark-filled-night.svg': dark,
+      '@/preferences/app-preferences': { useAppPreferences: () => ({ preferences: { readingTheme } }) },
+    } });
+    const list = BookmarkIcon({ variant: 'list' }).props;
+    const off = BookmarkIcon({ variant: 'detail', active: false }).props;
+    const on = BookmarkIcon({ variant: 'detail', active: true }).props;
+    for (const [icon, size] of [[list, 14], [off, 19], [on, 19]]) {
+      assert.equal(icon.style.width, size);
+      assert.equal(icon.style.height, size);
+    }
+    assert.equal(list.source, outline);
+    assert.equal(list.tintColor, green);
+    assert.equal(off.source, outline);
+    assert.equal(off.tintColor, gray);
+    assert.equal(on.tintColor, null);
+    assert.equal(on.source, outline.replace('fill="none"', `fill="${fill}"`).replace('stroke="#000"', `stroke="${stroke}"`));
+  }
 });
 
 test('Android offers video capture explicitly and keeps mixed album selection', async () => {
