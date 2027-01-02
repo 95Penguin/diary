@@ -4,7 +4,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { getMetadataCatalog, saveMetadataCatalog, type LocationCategory, type LocationDetail } from './metadata-catalog.ts';
 import { writeEditState } from './edit-recovery.ts';
 import { createId, parseJsonArray } from './row-helpers.ts';
-import type { Entry, EntryInput, EntryVersion, FootprintEntry, JournalMediaType, JournalStats, MemoryEntryIndex, PendingFootprintEntry, PendingLocationGroup } from '@/domain/journal';
+import type { Entry, EntryInput, EntryVersion, FootprintEntry, JournalMediaType, JournalStats, MemoryEntryIndex, PendingMedia, PendingFootprintEntry, PendingLocationGroup } from '@/domain/journal';
 import { findLocationDuplicates, type LocationDuplicateSuggestion } from '../utils/location-duplicates.ts';
 import { FOOTPRINT_CATEGORIES, footprintPoint } from '../utils/footprint.ts';
 import { cleanupOrphanMediaMetadata, releaseUnusedMedia } from './media-maintenance.ts';
@@ -923,7 +923,7 @@ export async function updateFollowUpWithImages(
   db: SQLiteDatabase,
   id: string,
   content: string,
-  images: (EntryAssetInput & { id?: string })[],
+  images: (EntryAssetInput & { id?: string; metadata?: PendingMedia['metadata'] })[],
 ) {
   const existing = await db.getAllAsync<{ id: string; uri: string; paired_video_uri: string | null; thumbnail_uri: string | null; created_at: string }>(
     'SELECT id, uri, paired_video_uri, thumbnail_uri, created_at FROM follow_up_images WHERE follow_up_id = ?',
@@ -943,6 +943,9 @@ export async function updateFollowUpWithImages(
       content.trim(), now, id,
     );
     if (!updated.changes) throw new Error('follow-up-no-longer-available');
+    for (const image of images) {
+      if (image.metadata) await saveMediaMetadata(txn, image.uri, image.metadata);
+    }
     await txn.runAsync('DELETE FROM follow_up_images WHERE follow_up_id = ?', id);
     for (const [index, image] of images.entries()) await txn.runAsync(
       'INSERT INTO follow_up_images (id, follow_up_id, uri, width, height, sort_order, created_at, media_type, paired_video_uri, duration, thumbnail_uri) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',

@@ -1,5 +1,5 @@
 import { PageRetry } from '@/components/ui/page-retry';
-import { LoadError, PageLoading } from '@/components/empty-state';
+import { LoadError, PageLoading, PageState } from '@/components/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useState } from 'react';
 import { Pressable, FlatList, StyleSheet, Text, View } from 'react-native';
@@ -86,13 +86,10 @@ export default function TrashScreen() {
     <PageHeader title="回收站" />
     {toast ? <View style={styles.toast}><Text style={styles.toastText}>{toast}</Text></View> : null}
     {loadError && !items?.length ? <LoadError title="回收站暂时没有加载出来" onRetry={() => void load()} /> : !items ? <PageLoading /> :
+      !items.length ? <PageState symbol="" title="回收站是空的" description="删除的记录和时间胶囊会在这里保留 30 天。" /> :
       <FlatList data={items} keyExtractor={(item) => item.kind + ':' + item.id} onEndReached={more} ListFooterComponent={loadError ? <PageRetry retry={retry} refresh={refreshFailed} /> : null}
         windowSize={7} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}
         ListHeaderComponent={<Text style={[styles.note, { color: readingTheme.secondary }]}>记录将在移入回收站 30 天后自动清理</Text>}
-        ListEmptyComponent={<View style={styles.empty}>
-          <Text style={[styles.emptyTitle, { color: readingTheme.text }]}>回收站是空的</Text>
-          <Text style={[styles.emptyText, { color: readingTheme.secondary }]}>删除的记录和时间胶囊会在这里保留 30 天。</Text>
-        </View>}
         renderItem={({ item, index }) => {
           const capsule = item.kind === 0;
           const days = Math.max(1, Math.ceil((new Date(item.deletedAt).getTime() + 30 * DAY - openedAt) / DAY));
@@ -132,7 +129,6 @@ const styles = StyleSheet.create({
 
   scroll: { paddingHorizontal: spacing.xl, paddingTop: spacing.md, paddingBottom: spacing.xxxl }, note: { marginBottom: spacing.sm, fontSize: 11, textAlign: 'center' },
   groupTitle: { marginTop: spacing.xs, marginBottom: spacing.sm, fontFamily: fonts.serif, fontSize: 14, fontWeight: '600' },
-  empty: { alignItems: 'center', paddingTop: 100 }, emptyTitle: { fontFamily: fonts.serif, fontSize: 18 }, emptyText: { marginTop: spacing.sm, fontSize: 11 },
   card: { marginBottom: spacing.md, padding: spacing.lg, borderRadius: radii.lg },
   date: { color: colors.primary, fontSize: 12, fontWeight: '700' }, content: { marginTop: spacing.sm, fontSize: 14, lineHeight: 22 },
   cardFooter: { flexWrap: 'wrap', rowGap: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.lg }, remaining: { fontSize: 11 }, actions: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },

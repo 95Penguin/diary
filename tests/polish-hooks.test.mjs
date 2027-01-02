@@ -191,6 +191,7 @@ async function mountEntry(t) {
   await migrateDatabase(db);
   const id = await journal.createEntry(db, { content: '日记', occurredAt: new Date().toISOString() });
   const dialogs = [], dismiss = t.mock.fn();
+  const deleted = [], pick = t.mock.fn(async () => null);
   const repo = { ...journal, createFollowUpWithImages: t.mock.fn(journal.createFollowUpWithImages) };
   const ui = mount((load, modules) => {
     mockJournalScreen(modules, repo, dialogs);
@@ -199,7 +200,10 @@ async function mountEntry(t) {
     Object.assign(modules, {
       '@/hooks/use-reply-draft': load('hooks/use-reply-draft.ts'),
       '@/hooks/use-media-task': load('hooks/use-media-task.ts'),
-      '@/utils/image-storage': { deleteJournalImage() {} },
+      '@/utils/image-storage': { deleteJournalImage: uri => deleted.push(uri) },
+      '@/database/row-helpers': load('database/row-helpers.ts'),
+      '@/utils/draft-media': { pickDraftMedia: pick },
+      '@/utils/media-metadata': { inspectMediaFile: async () => ({ exists: true, bytes: 10 }) },
     });
     // The route wraps the detail component in a key for each entry.
     return load('app/entry/[id].tsx').default().type;
@@ -218,7 +222,7 @@ async function mountEntry(t) {
   render().input.onChangeText('123');
   const { send } = render();
   assert.equal(send.disabled, false);
-  return { db, id, repo, dialogs, dismiss, render, press: send.onPress, focus: ui.focus, tick: ui.tick, prevented: ui.prevented };
+  return { db, id, repo, dialogs, deleted, pick, unmount: ui.unmount, dismiss, render, press: send.onPress, focus: ui.focus, tick: ui.tick, prevented: ui.prevented };
 }
 
 test('bookmark ignores a second tap during a write and confirms only committed changes', async t => {
@@ -625,4 +629,100 @@ test('deleting the last reply clears its jump button even when the next read fai
   assert.deepEqual(ui.render().texts, ['日记']);
   assert.equal(ui.byLabel('跳到后续，共 0 条'), undefined);
   assert.ok(!ui.dialogs.includes('删除失败'));
+});
+
+function pickedImage(name) {
+  return {
+    uri: 'file:///' + name, width: 80, height: 60, mediaType: 'image', thumbnailUri: 'file:///thumb-' + name,
+    duration: null, pairedVideoUri: null, metadata: { originalFilename: name, capturedAt: null, mimeType: 'image/jpeg' },
+  };
+}
+
+async function pickEditImages(ui, images) {
+  ui.byLabel('编辑时添加图片或视频').onPress();
+  const picker = ui.render().props.find(p => p.onSelect && p.limit);
+  ui.pick.mock.mockImplementationOnce(async () => ({ images }));
+  picker.onClose();
+  await picker.onSelect('album');
+  return picker.limit;
+}
+
+test('reply editor adds, previews, moves and removes photos without changing the unsent draft', async t => {
+  const ui = await openReplyMenu(t);
+  const original = (await journal.getEntry(ui.db, ui.id)).followUps[0];
+  ui.render().input.onChangeText('草稿保留');
+  ui.choose('编辑');
+  const editor = () => ui.render().props.find(p => p.autoFocus);
+  const save = () => ui.render().props.find(p => p.children?.props?.children === '保存');
+  editor().onChangeText('');
+  assert.equal(save().disabled, true);
+  const images = ['a','b','c','d','e'].map(pickedImage);
+  assert.equal(await pickEditImages(ui, images), 5);
+  assert.equal(ui.byLabel('编辑时添加图片或视频'), undefined);
+  ui.byLabel('预览第 5 个后续媒体').onPress();
+  ui.byLabel('关闭图片').onPress();
+  ui.byLabel('预览第 5 个后续媒体').onMove(4, 0);
+  ui.byLabel('删除第 2 个后续媒体').onPress();
+  assert.equal(await pickEditImages(ui, [pickedImage('f')]), 1);
+  ui.repo.updateFollowUpWithImages = async () => { throw Error('write failed'); };
+  save().onPress();
+  await settle();
+  assert.deepEqual(ui.deleted, []);
+  assert.equal(editor().value, '');
+  ui.repo.updateFollowUpWithImages = journal.updateFollowUpWithImages;
+  save().onPress();
+  await settle();
+  const saved = (await journal.getEntry(ui.db, ui.id)).followUps[0];
+  assert.equal(saved.createdAt, original.createdAt);
+  assert.equal(saved.content, '');
+  assert.deepEqual(saved.images.map(m => m.uri), ['e','b','c','d','f'].map(n => pickedImage(n).uri));
+  assert.deepEqual(ui.deleted, ['file:///a','file:///thumb-a']);
+  assert.equal(ui.render().input.value, '草稿保留');
+  assert.equal((await ui.db.getFirstAsync('SELECT original_filename FROM media_metadata WHERE uri = ?', images[4].uri)).original_filename, 'e');
+  ui.byLabel('后续操作').onPress();
+  ui.choose('编辑');
+  ui.byLabel('删除第 1 个后续媒体').onPress();
+  await pickEditImages(ui, [pickedImage('g')]);
+  ui.render().props.find(p => p.children?.props?.children === '取消').onPress();
+  assert.equal((await journal.getEntry(ui.db, ui.id)).followUps[0].images[0].uri, images[4].uri);
+  assert.deepEqual(ui.deleted.slice(2), ['file:///g', 'file:///thumb-g']);
+});
+
+test('leaving during a reply edit releases only the newly picked files', async t => {
+  const ui = await openReplyMenu(t);
+  ui.choose('编辑');
+  await pickEditImages(ui, [pickedImage('unused')]);
+  ui.unmount();
+  assert.deepEqual(ui.deleted, ['file:///unused', 'file:///thumb-unused']);
+  assert.equal((await journal.getEntry(ui.db, ui.id)).followUps[0].content, '123');
+});
+
+test('selection returning after leaving the reply editor releases copied originals and thumbnails', async t => {
+  const ui = await openReplyMenu(t);
+  ui.choose('编辑');
+  ui.byLabel('编辑时添加图片或视频').onPress();
+  const picker = ui.render().props.find(p => p.onSelect && p.limit);
+  ui.pick.mock.mockImplementationOnce(async () => ({ images: [pickedImage('late')] }));
+  picker.onClose();
+  const selecting = picker.onSelect('album');
+  ui.unmount();
+  await selecting;
+  assert.deepEqual(ui.deleted, ['file:///late', 'file:///thumb-late']);
+});
+
+test('a pending reply previews and saves its dragged order', async t => {
+  const ui = await mountEntry(t);
+  const byLabel = label => ui.render().props.find(p => p.accessibilityLabel === label);
+  byLabel('添加后续图片或视频').onPress();
+  const picker = ui.render().props.find(p => p.onSelect && p.limit);
+  ui.pick.mock.mockImplementationOnce(async () => ({ images: [pickedImage('a'), pickedImage('b')], message: '已添加' }));
+  picker.onClose();
+  await picker.onSelect('album');
+  byLabel('第 1 个后续媒体').onPress();
+  byLabel('关闭图片').onPress();
+  byLabel('第 1 个后续媒体').onMove(0, 1);
+  ui.render().send.onPress();
+  await settle();
+  const saved = (await journal.getEntry(ui.db, ui.id)).followUps[0];
+  assert.deepEqual(saved.images.map(m => m.uri), ['file:///b', 'file:///a']);
 });

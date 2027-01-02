@@ -120,6 +120,11 @@ export default function HomeScreen() {
         </View>
         <View style={styles.headerActions}>
           <IconButton accessibilityLabel="睡眠记录" onPress={() => router.push('/sleep-log' as Href)} style={{ backgroundColor: readingTheme.surface }}><SymbolView name={{ ios: 'moon.zzz', android: 'bedtime', web: 'bedtime' }} size={19} tintColor={readingTheme.accent} /></IconButton>
+          <IconButton accessibilityLabel="草稿箱" accessibilityValue={{ text: draftCount > 0 ? `${draftCount} 条草稿` : '暂无草稿' }}
+            onPress={() => router.push('/drafts')} style={{ backgroundColor: readingTheme.surface }}>
+            <SymbolView name={{ ios: 'doc.text', android: 'draft', web: 'draft' }} size={19} tintColor={readingTheme.accent} />
+            {draftCount > 0 && <View pointerEvents="none" style={styles.draftDot} />}
+          </IconButton>
           <IconButton accessibilityLabel="搜索" onPress={() => router.push('/search')} style={{ backgroundColor: readingTheme.surface }}><SymbolView name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }} size={19} tintColor={readingTheme.accent} /></IconButton>
         </View>
       </View>
@@ -147,7 +152,8 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, paddingTop: spacing.xs, paddingBottom: spacing.xs },
-  headerLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  headerLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginRight: spacing.sm },
+  draftDot: { position: 'absolute', top: 2, right: 2, width: 6, height: 6, borderRadius: 3, backgroundColor: '#D96C65' },
   headerSignature: { flex: 1, minWidth: 0, fontFamily: fonts.sans, fontSize: 12, lineHeight: 18, opacity: 0.72, includeFontPadding: false },
   headerActions: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   content: { flex: 1 }, viewPane: { ...StyleSheet.absoluteFill }, hiddenPane: { opacity: 0 },

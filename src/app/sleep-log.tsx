@@ -1,4 +1,4 @@
-import { formatNightTime } from '@/utils/date';
+import { dateKey, formatNightTime, formatTime } from '@/utils/date';
 import { dayRoute } from '@/utils/review-navigation';
 import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -28,7 +28,7 @@ function fullNightLabel(value: string) {
 }
 export default function SleepLogScreen() {
   const db = useSQLiteContext();
-  const { readingTheme } = useAppPreferences();
+  const { readingTheme, readingFontFamily, fontScale } = useAppPreferences();
   const [records, setRecords] = useState<SleepRecord[]>([]);
   const [tonight, setTonight] = useState<SleepRecord | null>(null);
   const [loading, setLoading] = useState(true);
@@ -195,9 +195,9 @@ export default function SleepLogScreen() {
   return <SafeAreaView edges={['top', 'bottom']} style={[styles.safe, { backgroundColor: readingTheme.background }]}>
     <PageHeader title="睡眠记录" />
     <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-      <Pressable accessibilityRole="button" accessibilityLabel={tonight ? `更新入睡时间，当前记录 ${timeLabel(tonight.occurredAt)}` : '记录现在的入睡时间'} onPress={() => void recordNow()} style={({ pressed }) => [styles.circle, { backgroundColor: readingTheme.surface, borderColor: `${readingTheme.secondary}70` }, pressed && styles.circlePressed]}>
-        <View style={[styles.moonMark, { backgroundColor: readingTheme.background }]}>
-          {saving ? <ActivityIndicator color={readingTheme.accent} size="small" /> : <SymbolView name={{ ios: 'moon.stars.fill', android: 'bedtime', web: 'bedtime' }} size={29} tintColor={readingTheme.accent} />}
+      <Pressable accessibilityRole="button" accessibilityLabel={tonight ? `更新入睡时间，当前记录 ${timeLabel(tonight.occurredAt)}` : '记录现在的入睡时间'} onPress={() => void recordNow()} style={({ pressed }) => [styles.circle, { backgroundColor: readingTheme.surface, borderColor: `${readingTheme.accent}30` }, pressed && styles.circlePressed]}>
+        <View style={styles.moonMark}>
+          {saving ? <ActivityIndicator color={readingTheme.accent} size="small" /> : <SymbolView name={{ ios: 'moon.stars.fill', android: 'bedtime', web: 'bedtime' }} size={30} tintColor={readingTheme.accent} />}
         </View>
         <Text style={[styles.circleTime, { color: readingTheme.text }]}>{saving ? '正在记录' : tonight ? timeLabel(tonight.occurredAt) : '记录入睡'}</Text>
       </Pressable>
@@ -213,9 +213,12 @@ export default function SleepLogScreen() {
       {saveNotice ? <Text accessibilityLiveRegion="polite" style={[styles.inlineHint, { color: readingTheme.accent }]}>{saveNotice}</Text> : null}
       {loading ? <ActivityIndicator color={readingTheme.accent} style={styles.loader} /> : records.length ? <View style={[styles.list, { backgroundColor: readingTheme.surface }]}>
         {records.slice(0, 5).map((record, index) => <Pressable key={record.id} accessibilityRole="button" accessibilityLabel={`${nightLabel(record.nightDate)} ${formatNightTime(record.nightDate, record.occurredAt)}，查看日期详情，长按编辑或删除`} onPress={() => router.push(dayRoute(record.nightDate))} onLongPress={() => void manageRecord(record)} delayLongPress={350} style={({ pressed }) => [styles.row, index > 0 && { borderTopColor: readingTheme.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && styles.pressed]}>
-          <View style={[styles.rowIcon, { backgroundColor: readingTheme.background }]}><SymbolView name={{ ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }} size={15} tintColor={readingTheme.accent} /></View>
-          <View style={styles.rowText}><Text style={[styles.rowDate, { color: readingTheme.text }]}>{dateLabel(record.nightDate)}</Text></View>
-          <Text style={[styles.rowTime, { color: readingTheme.text }]}>{formatNightTime(record.nightDate, record.occurredAt)}</Text>
+          <View style={styles.rowIcon}><SymbolView name={{ ios: 'moon.fill', android: 'bedtime', web: 'bedtime' }} size={15} tintColor={readingTheme.accent} /></View>
+          <View style={styles.rowText}><Text style={[styles.rowDate, { color: readingTheme.text, fontFamily: readingFontFamily, fontSize: 13 * fontScale }]}>{dateLabel(record.nightDate)}</Text></View>
+          <View style={styles.timeGroup}>
+            {dateKey(record.occurredAt) > record.nightDate && <Text style={[styles.nextDay, { color: readingTheme.secondary }]}>次日</Text>}
+            <Text style={[styles.rowTime, { color: readingTheme.text }]}>{formatTime(record.occurredAt)}</Text>
+          </View>
         </Pressable>)}
       </View> : <View style={[styles.empty, { backgroundColor: readingTheme.surface }]}><Text style={[styles.emptyTitle, { color: readingTheme.secondary }]}>还没有记录</Text></View>}
     </ScrollView>
@@ -239,9 +242,11 @@ export default function SleepLogScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  content: { alignItems: 'center', paddingHorizontal: spacing.xl, paddingTop: spacing.md, paddingBottom: 28 }, circle: { width: 170, height: 170, marginTop: spacing.md, borderRadius: 85, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md, shadowColor: colors.text, shadowOpacity: 0.06, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 2 }, moonMark: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' }, circlePressed: { transform: [{ scale: 0.98 }], opacity: 0.88 }, pressed: { opacity: 0.82, transform: [{ scale: 0.975 }] }, circleTime: { fontFamily: fonts.serif, fontSize: 23, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  content: { alignItems: 'center', paddingHorizontal: spacing.xl, paddingTop: spacing.md, paddingBottom: 28 }, circle: { width: 170, height: 170, marginTop: spacing.md, borderRadius: 85, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm }, moonMark: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' }, circlePressed: { transform: [{ scale: 0.98 }], opacity: 0.88 }, pressed: { opacity: 0.82, transform: [{ scale: 0.975 }] }, circleTime: { fontFamily: fonts.serif, fontSize: 21, lineHeight: 29, includeFontPadding: false, fontWeight: '600', fontVariant: ['tabular-nums'] },
   undoBar: { width: '100%', minHeight: 40, marginTop: spacing.sm, paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, undoText: { fontSize: 11 }, undoButton: { minHeight: 40, paddingHorizontal: spacing.sm, justifyContent: 'center' }, undoButtonText: { color: colors.primary, fontSize: 11, fontWeight: '700' },
   inlineHint: { width: '100%', marginBottom: spacing.xs, fontSize: 11, textAlign: 'center' },
-  sectionHeader: { width: '100%', marginTop: spacing.xxl, marginBottom: spacing.sm, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, sectionTitle: { fontFamily: fonts.serif, fontSize: 18, fontWeight: '600' }, sectionActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm }, statsLink: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: spacing.sm, paddingHorizontal: spacing.xs }, historyLink: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingVertical: spacing.sm, paddingLeft: spacing.xs }, actionText: { color: colors.primary, fontSize: 11, fontWeight: '600' }, chevron: { color: colors.primary, fontSize: 17 }, list: { width: '100%', borderRadius: radii.lg, paddingHorizontal: spacing.md }, row: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: spacing.sm }, rowIcon: { width: 32, height: 32, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center' }, rowText: { flex: 1 }, rowDate: { fontFamily: fonts.serif, fontSize: 13 }, rowTime: { fontSize: 15, fontWeight: '600', fontVariant: ['tabular-nums'] }, loader: { marginVertical: spacing.xxl }, empty: { width: '100%', borderRadius: radii.lg, alignItems: 'center', padding: spacing.lg }, emptyTitle: { fontSize: 13 },
+  sectionHeader: { width: '100%', marginTop: spacing.xxl, marginBottom: spacing.sm, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, sectionTitle: { flexShrink: 1, fontFamily: fonts.serif, fontSize: 17, includeFontPadding: false, lineHeight: 25, fontWeight: '600' }, sectionActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm }, statsLink: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: spacing.sm, paddingHorizontal: spacing.xs }, historyLink: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingVertical: spacing.sm, paddingLeft: spacing.xs }, actionText: { color: colors.primary, fontSize: 11, fontWeight: '600' }, chevron: { color: colors.primary, fontSize: 17 }, list: { width: '100%', borderRadius: radii.lg, paddingHorizontal: spacing.md }, row: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: spacing.sm }, rowIcon: { width: 32, height: 32, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center' }, rowText: { flex: 1 }, rowDate: { includeFontPadding: false },
+  timeGroup: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.xs },
+  nextDay: { fontSize: 12 }, rowTime: { fontSize: 15, fontWeight: '500', fontVariant: ['tabular-nums'] }, loader: { marginVertical: spacing.xxl }, empty: { width: '100%', borderRadius: radii.lg, alignItems: 'center', padding: spacing.lg }, emptyTitle: { fontSize: 13 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.xl, backgroundColor: colors.overlay }, editorCard: { width: '100%', maxWidth: 430, borderRadius: radii.lg, padding: spacing.lg }, editorTitle: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, editActions: { flexDirection: 'row', gap: spacing.md, marginTop: spacing.lg }, editField: { flex: 1, minHeight: 64, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radii.md }, fieldLabel: { fontSize: 10 }, fieldValue: { marginTop: 4, fontSize: 13, fontWeight: '600' }, nightPreview: { marginTop: spacing.sm, fontSize: 12 }, pickerControl: { alignItems: 'center', marginTop: spacing.md }, editorButtons: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: spacing.md, marginTop: spacing.md }, cancelAction: { minHeight: 42, paddingHorizontal: spacing.md, justifyContent: 'center' }, cancelText: { fontSize: 12 }, saveAction: { minHeight: 42, paddingHorizontal: spacing.lg, borderRadius: radii.pill, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' }, saveText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' }, disabled: { opacity: 0.35 },
 });

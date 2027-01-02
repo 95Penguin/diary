@@ -35,10 +35,12 @@ const groups: { title: string; items: DrawerItem[] }[] = [
     ],
   },
   {
-    title: '整理',
+    title: '管理',
     items: [
       { label: '媒体浏览', route: '/media-library' as Href, icon: { ios: 'photo.on.rectangle', android: 'perm_media', web: 'perm_media' } },
       { label: '内容管理', route: '/content-management' as Href, icon: { ios: 'folder', android: 'folder', web: 'folder' } },
+      { label: '回收站', route: '/trash' as Href, icon: { ios: 'trash', android: 'delete', web: 'delete' } },
+      { label: '外观与阅读', route: '/appearance' as Href, icon: { ios: 'paintpalette', android: 'palette', web: 'palette' } },
     ],
   },
 ];

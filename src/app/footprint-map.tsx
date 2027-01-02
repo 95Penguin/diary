@@ -131,7 +131,8 @@ export default function FootprintMapScreen() {
         </Pressable>}
       </View>
     </> : null}
-    {isList ? <FlatList ref={list} data={rows} keyExtractor={place => place.id} contentContainerStyle={styles.list}
+    {isList && !rows.length && (filtered || (!pending && !duplicateCount)) ? <PageState symbol="" {...empty} />
+      : isList ? <FlatList ref={list} data={rows} keyExtractor={place => place.id} contentContainerStyle={styles.list}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" initialNumToRender={10} maxToRenderPerBatch={10} windowSize={7}
       ListHeaderComponent={!filtered ? <View>
         <PendingLocations count={data.missingCoordinates} entries={data.pendingEntries} groups={data.pendingGroups} onBusyChange={setBusy} />

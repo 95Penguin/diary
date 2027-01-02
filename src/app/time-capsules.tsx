@@ -1,5 +1,5 @@
 import { PeriodTabs } from '@/components/ui/period-tabs';
-import { LoadError, PageLoading } from '@/components/empty-state';
+import { LoadError, PageLoading, PageState } from '@/components/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -61,27 +61,20 @@ export default function TimeCapsulesScreen() {
       }))} />
     </View>
     {loading ? <PageLoading /> : error ? <LoadError title="时间胶囊读取失败" onRetry={() => void load(true)} /> :
-      <FlatList data={visible} extraData={today} keyExtractor={(item) => item.id}
-        contentContainerStyle={[styles.list, !visible.length && styles.emptyList]} showsVerticalScrollIndicator={false}
+      !visible.length ? (
+        tab === 'locked' && ready > 0
+          ? <PageState symbol="" title={`有 ${ready} 枚胶囊可以开启了`}
+              action={{ label: '查看到期胶囊', onPress: () => setTab('ready') }} />
+          : <PageState symbol=""
+              title={tab === 'locked' ? '还没有等待未来的胶囊' : tab === 'ready' ? '暂时没有可以开启的胶囊' : '还没有开启过胶囊'}
+              description={tab === 'locked' ? '给未来的自己留下一些话吧。' : tab === 'ready' ? '到了约定时间，它会安静地出现在这里。' : '开启过的内容会保存在这里。'}
+              action={tab === 'locked' ? {
+                label: hasDraft ? '继续写草稿' : capsules.length ? '写一枚胶囊' : '写第一枚胶囊',
+                onPress: () => router.push('/time-capsule-compose' as Href),
+              } : undefined} />
+      ) : <FlatList data={visible} extraData={today} keyExtractor={(item) => item.id}
+        contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}
         renderItem={({ item }) => <CapsuleCard capsule={item} today={today} />}
-        ListEmptyComponent={<View style={styles.empty}>
-          {tab === 'locked' && ready > 0 ? <>
-            <Text style={[styles.emptyTitle, { color: readingTheme.text }]}>有 {ready} 枚胶囊可以开启了</Text>
-            <Pressable accessibilityRole="button" onPress={() => setTab('ready')} style={styles.emptyButton}>
-              <Text style={styles.emptyButtonText}>查看到期胶囊</Text>
-            </Pressable>
-          </> : <>
-            <Text style={[styles.emptyTitle, { color: readingTheme.text }]}>
-              {tab === 'locked' ? '还没有等待未来的胶囊' : tab === 'ready' ? '暂时没有可以开启的胶囊' : '还没有开启过胶囊'}
-            </Text>
-            <Text style={[styles.emptyText, { color: readingTheme.secondary }]}>
-              {tab === 'locked' ? '给未来的自己留下一些话吧。' : tab === 'ready' ? '到了约定时间，它会安静地出现在这里。' : '开启过的内容会保存在这里。'}
-            </Text>
-            {tab === 'locked' && <Pressable accessibilityRole="button" onPress={() => router.push('/time-capsule-compose' as Href)} style={styles.emptyButton}>
-              <Text style={styles.emptyButtonText}>{hasDraft ? '继续写草稿' : capsules.length ? '写一枚胶囊' : '写第一枚胶囊'}</Text>
-            </Pressable>}
-          </>}
-        </View>}
       />}
   </SafeAreaView>;
 }
@@ -116,6 +109,5 @@ function remainingLabel(openAt: string, today: string) {
 const styles = StyleSheet.create({
   safe: { flex: 1 },
   tabs: { marginHorizontal: spacing.xl, marginVertical: spacing.sm },
-  list: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl }, emptyList: { flexGrow: 1 }, card: { marginBottom: spacing.sm, padding: spacing.lg, borderRadius: radii.lg }, readyCard: { borderWidth: 1, borderColor: '#C9A85D' }, pressed: { opacity: 0.62 }, cardHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm }, status: { color: colors.primary, fontSize: 11, fontWeight: '800', letterSpacing: 1 }, cardTime: { fontSize: 11 }, cardTitle: { marginTop: spacing.md, fontFamily: fonts.serif, fontSize: 16, lineHeight: 23, fontWeight: '600' }, lockedHint: { marginTop: spacing.sm, fontSize: 11 }, preview: { marginTop: spacing.sm, fontSize: 11, lineHeight: 18 },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xxl }, emptyTitle: { fontFamily: fonts.serif, fontSize: 17, fontWeight: '600' }, emptyText: { marginTop: spacing.sm, fontSize: 11, lineHeight: 18, textAlign: 'center' }, emptyButton: { marginTop: spacing.xl, paddingHorizontal: spacing.xl, paddingVertical: spacing.md, borderRadius: radii.pill, backgroundColor: colors.primary }, emptyButtonText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  list: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxxl }, card: { marginBottom: spacing.sm, padding: spacing.lg, borderRadius: radii.lg }, readyCard: { borderWidth: 1, borderColor: '#C9A85D' }, pressed: { opacity: 0.62 }, cardHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm }, status: { color: colors.primary, fontSize: 11, fontWeight: '800', letterSpacing: 1 }, cardTime: { fontSize: 11 }, cardTitle: { marginTop: spacing.md, fontFamily: fonts.serif, fontSize: 16, lineHeight: 23, fontWeight: '600' }, lockedHint: { marginTop: spacing.sm, fontSize: 11 }, preview: { marginTop: spacing.sm, fontSize: 11, lineHeight: 18 },
 });

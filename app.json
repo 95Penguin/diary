@@ -2,7 +2,7 @@
   "expo": {
     "name": "拾时",
     "slug": "shishi-journal",
-    "version": "1.0.14",
+    "version": "1.0.15",
     "orientation": "portrait",
     "icon": "./assets/images/shishi-icon-v3.png",
     "scheme": "shishi",
@@ -31,7 +31,7 @@
         "android.permission.USE_FINGERPRINT"
       ],
       "package": "com.penguin95.shishi",
-      "versionCode": 18
+      "versionCode": 19
     },
     "web": {
       "output": "static",

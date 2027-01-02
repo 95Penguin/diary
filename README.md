@@ -29,7 +29,7 @@
 
 拾时是一款 Android 日记应用。**无需注册，日记默认保存在本机。** 你可以用文字、照片和视频记下生活，按日期或地点翻阅，也可以回到一篇旧日记，写下后来发生的事。
 
-当前源码为 **v1.0.14**。安装请前往[最新发布页](https://github.com/95Penguin/diary/releases/latest)，在 Assets 中下载适合 ARM64 手机的 `.apk` 文件。下方预览和操作说明以源码版本为准。
+当前源码为 **v1.0.15**。安装请前往[最新发布页](https://github.com/95Penguin/diary/releases/latest)，在 Assets 中下载适合 ARM64 手机的 `.apk` 文件。下方预览和操作说明以源码版本为准。
 
 ## 界面预览
 
